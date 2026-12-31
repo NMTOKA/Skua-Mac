@@ -4,6 +4,8 @@
 
 > Skua Mac is a macOS port of **[VibeSkua](https://github.com/NinjaXz/VibeSkua) by NinjaXz**, which is built on **[Skua](https://github.com/auqw/skua)**. All the bot features come from those projects; this one makes them work on a Mac. See [Credits](#credits--acknowledgements).
 
+**Version 2.5.0** is based on VibeSkua 2.1.7 (December 2026). See the [Releases page](https://github.com/NMTOKA/Skua-Mac/releases) for what changed in each version.
+
 ## Install
 
 1. **Download** the latest `Skua-Mac-….dmg` from the [Releases page](https://github.com/NMTOKA/Skua-Mac/releases/latest).
@@ -35,6 +37,18 @@ The top of the menu lists every Skua Mac window with its character and whether i
 
 Skua Mac can send a Mac notification when a script stops or crashes, or your character dies, while you're using another app. Choose which in **Skua Mac** menu > **Notifications**. If none appear, turn them on in **System Settings > Notifications > Skua Mac**.
 
+## Included extras
+
+- **Butler** (**Plugins** menu > **ButlerV5 Avalonia**): lets your bots follow a master between rooms and cells, copy its walking, share quests, and send or summon everyone to a player. It needs more than one logged-in account.
+- **Get Map Item**: looks up a map's items from its game file. Skua Mac includes its own copy of Java and FFDec, so there is nothing to install.
+- **UltrasLW**: the Lone Wolf ultra scripts. The first time you open Skua Mac they are copied into your Scripts folder as `UltrasLW`. A folder you have edited is kept.
+- **Calendar** (**Tools & Helpers** menu): daily and weekly reset timers and the current and coming game boosts.
+- **Script watchdog, relogin fixes and script option profiles**, from VibeSkua 2.1.7.
+
+## Remote control is off
+
+VibeSkua can run a small web server so its Android app can control the bot. It has no password, so on Mac it is **off by default**. Turn it on under **Options** only on a network you trust. Windows-only parts of VibeSkua, such as 32-bit mode and the Android app itself, are not part of Skua Mac.
+
 ## Updating
 
 Skua Mac checks for a new version once a day and asks if you want to download it. You can also check yourself: **Skua Mac** menu > **Check for Updates...**. To update, download the new `.dmg` and drag Skua Mac into Applications to replace the old one. Your settings and scripts are kept.
@@ -62,7 +76,7 @@ Want to build it yourself or see how it works? See [README-macOS.md](README-macO
 
 **Performance.** On the login screen the bot dropped from about 24% to 2% of a CPU core, and the game window from 19% to 7%. The fixes: a hidden loading bar that kept animating, Apple's Metal renderer instead of OpenGL, and fewer background status checks. CPU use is higher in game, but the same fixes apply.
 
-**Packaging.** `./build-mac.sh` builds a self-contained, double-clickable `Skua Mac.app`. Every push is built on both Windows and macOS by GitHub Actions, so Mac changes can't break the Windows build. Windows behaviour is otherwise unchanged.
+**Packaging.** `./build-mac.sh` builds a self-contained, double-clickable `Skua Mac.app`. It also bundles FFDec with a trimmed Java runtime (needs a JDK with `jlink` to build), the ButlerV5 plugin and the UltrasLW scripts. Skua Mac 2.5.0 uses Avalonia 12, like VibeSkua 2.1.7. Every push is built on both Windows and macOS by GitHub Actions, so Mac changes can't break the Windows build. Windows behaviour is otherwise unchanged.
 
 
 
