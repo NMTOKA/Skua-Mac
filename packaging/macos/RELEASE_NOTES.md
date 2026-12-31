@@ -5,6 +5,9 @@ A native macOS version of the AQW bot client [VibeSkua](https://github.com/Ninja
 
 ### New in this version
 
+- **UltrasLW (2.4.4):** if the first copy failed and left an empty UltrasLW folder, Skua Mac installs it again. An UltrasLW folder you have not edited is replaced when a newer pack comes with the app. A folder you have edited is kept. Resetting scripts still puts UltrasLW back.
+- **Lighter on the Mac (2.4.4):** the bot does less repeated work while a script is running and while it talks to the game. Window positions and the CPU-saver setting are kept in memory instead of being read from disk over and over.
+- **UltrasLW (2.4.3):** the Lone Wolf ultra scripts come with Skua Mac. The first time you open Skua Mac they are copied into your Scripts folder, as a folder named UltrasLW, if you don't already have one.
 - **ButlerV5 plugin included:** the updated Butler (follow your master between rooms and cells, copy walking, quest sync, Send All, roster window) is bundled and appears under the Plugins menu.
 - **Map items:** the **Get Map Item** lookup now works on Mac. Skua Mac includes its own copy of Java and FFDec, so nothing extra to install.
 - **Fixed (2.4.2):** opening Script Loader, Hotkeys and other windows a second time showed "The menu being updated does not match".
