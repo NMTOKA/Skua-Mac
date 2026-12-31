@@ -17,6 +17,7 @@ using Skua.Shared.Avalonia.Controls;
 using Skua.Shared.Avalonia.Controls.Options;
 using Skua.Shared.Avalonia.Controls.Shell;
 using Skua.Shared.Avalonia.ViewModels.Dialogs;
+using CommunityToolkit.Mvvm.DependencyInjection;
 using Skua.Shared.Avalonia.ViewModels.Options;
 using System;
 using System.Collections.Generic;
@@ -32,7 +33,7 @@ public class DialogService : IDialogService
     {
         if (!Dispatcher.UIThread.CheckAccess())
             return Dispatcher.UIThread.Invoke(() => ShowDialog(viewModel));
-        return ShowDialogInternal(viewModel, viewModel.GetType().Name);
+        return ShowDialogInternal(viewModel, DefaultTitle(viewModel));
     }
 
     public bool? ShowDialog<TViewModel>(TViewModel viewModel, string title) where TViewModel : class
@@ -42,11 +43,17 @@ public class DialogService : IDialogService
         return ShowDialogInternal(viewModel, title);
     }
 
+    // A dialog shown without a title uses its own (DialogViewModelBase.Title) instead of the view model's type name.
+    private static string DefaultTitle(object viewModel)
+    {
+        return viewModel is DialogViewModelBase { Title: { Length: > 0 } title } ? title : viewModel.GetType().Name;
+    }
+
     public bool? ShowDialog<TViewModel>(TViewModel viewModel, Action<TViewModel> callback) where TViewModel : class
     {
         if (!Dispatcher.UIThread.CheckAccess())
             return Dispatcher.UIThread.Invoke(() => ShowDialog(viewModel, callback));
-        bool? result = ShowDialogInternal(viewModel, viewModel.GetType().Name);
+        bool? result = ShowDialogInternal(viewModel, DefaultTitle(viewModel));
         if (result == true)
             callback?.Invoke(viewModel);
         return result;
@@ -96,6 +103,7 @@ public class DialogService : IDialogService
         return index < 0 ? DialogResult.Cancelled : new DialogResult(clicked, index);
     }
 
+
     public IInputDialogViewModel CreateInputDialog(string title, string dialogHint)
     {
         return new InputDialogViewModel(title, dialogHint);
@@ -110,6 +118,7 @@ public class DialogService : IDialogService
             InputDialogViewModel input => ShowInputDialog(input, title),
             AssignHotKeyDialogViewModel hotKey => ShowAssignHotKeyDialog(hotKey, title),
             SkillRuleEditorDialogViewModel skillRules => ShowSkillRuleEditorDialog(skillRules, title),
+            FastTravelEditorDialogViewModel fastTravel => ShowFastTravelEditorDialog(fastTravel, title),
             MessageBoxDialogViewModel messageBox => ShowMessageBoxInternal(messageBox.Message, messageBox.Title, messageBox.YesAndNo),
             CustomDialogViewModel custom => ShowCustomDialog(custom, title),
             _ => ShowFallbackDialog(viewModel.GetType().Name, title)
@@ -135,7 +144,7 @@ public class DialogService : IDialogService
         }
 
         bool? result = null;
-        Button ok = new() { Content = "OK", MinWidth = 84, Classes = { "skua-button", "primary" } };
+        Button ok = new() { Content = "OK", MinWidth = 84, Classes = { "skua-button", "skua-primary" } };
         Button cancel = new() { Content = "Cancel", MinWidth = 84, Classes = { "skua-button" }, IsCancel = true };
         ok.IsDefault = true;
 
@@ -170,7 +179,7 @@ public class DialogService : IDialogService
         };
 
         dialog.Content = WrapWithShell(title, content);
-        Show(dialog);
+        Show(dialog, input);
         return result;
     }
 
@@ -273,7 +282,7 @@ public class DialogService : IDialogService
             e.Handled = true;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
 
-        Button ok = new() { Content = "OK", MinWidth = 84, Classes = { "skua-button", "primary" } };
+        Button ok = new() { Content = "OK", MinWidth = 84, Classes = { "skua-button", "skua-primary" } };
         Button cancel = new() { Content = "Cancel", MinWidth = 84, Classes = { "skua-button" }, IsCancel = true };
         ok.IsDefault = true;
 
@@ -351,6 +360,127 @@ public class DialogService : IDialogService
         return result;
     }
 
+    private static bool? ShowFastTravelEditorDialog(FastTravelEditorDialogViewModel vm, string title)
+    {
+        Window dialog = CreateBaseDialog(string.IsNullOrWhiteSpace(title) ? "Edit Fast Travel" : title);
+        dialog.Width = 520;
+
+        TextBox descriptionInput = new() { Text = vm.Editor.Travel.DescriptionName, Watermark = "Destination name" };
+        TextBox mapInput = new() { Text = vm.Editor.Travel.MapName, Watermark = "Map name" };
+        TextBox cellInput = new() { Text = vm.Editor.Travel.Cell, Watermark = "Cell" };
+        TextBox padInput = new() { Text = vm.Editor.Travel.Pad, Watermark = "Pad" };
+
+        TextBlock validationMessage = new()
+        {
+            Text = string.Empty,
+            Foreground = new SolidColorBrush(Color.Parse("#EF4444")),
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        Button getCurrent = new()
+        {
+            Content = "Get Current",
+            MinWidth = 100,
+            Classes = { "skua-button" }
+        };
+        getCurrent.Click += (_, _) =>
+        {
+            vm.Editor.GetCurrentCommand.Execute(null);
+            mapInput.Text = vm.Editor.Travel.MapName;
+            cellInput.Text = vm.Editor.Travel.Cell;
+            padInput.Text = vm.Editor.Travel.Pad;
+            validationMessage.Text = string.Empty;
+        };
+
+        Button confirm = new() { Content = "Save", MinWidth = 84, Classes = { "skua-button", "skua-primary" }, IsDefault = true };
+        Button cancel = new() { Content = "Cancel", MinWidth = 84, Classes = { "skua-button" }, IsCancel = true };
+
+        bool? result = null;
+        confirm.Click += (_, _) =>
+        {
+            vm.Editor.Travel.DescriptionName = descriptionInput.Text?.Trim() ?? string.Empty;
+            vm.Editor.Travel.MapName = mapInput.Text?.Trim() ?? string.Empty;
+            vm.Editor.Travel.Cell = cellInput.Text?.Trim() ?? string.Empty;
+            vm.Editor.Travel.Pad = padInput.Text?.Trim() ?? string.Empty;
+
+            if (!vm.Editor.Travel.Validate())
+            {
+                validationMessage.Text = "Name, map, cell and pad are required.";
+                return;
+            }
+
+            result = true;
+            dialog.Close();
+        };
+
+        cancel.Click += (_, _) =>
+        {
+            result = false;
+            dialog.Close();
+        };
+
+        Grid fields = new()
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto"),
+            ColumnSpacing = 12,
+            RowSpacing = 10
+        };
+
+        TextBlock descriptionLabel = new() { Text = "Name", VerticalAlignment = VerticalAlignment.Center };
+        TextBlock mapLabel = new() { Text = "Map", VerticalAlignment = VerticalAlignment.Center };
+        TextBlock cellLabel = new() { Text = "Cell", VerticalAlignment = VerticalAlignment.Center };
+        TextBlock padLabel = new() { Text = "Pad", VerticalAlignment = VerticalAlignment.Center };
+
+        Grid.SetRow(descriptionLabel, 0);
+        Grid.SetRow(descriptionInput, 0);
+        Grid.SetColumn(descriptionInput, 1);
+        Grid.SetRow(mapLabel, 1);
+        Grid.SetRow(mapInput, 1);
+        Grid.SetColumn(mapInput, 1);
+        Grid.SetRow(cellLabel, 2);
+        Grid.SetRow(cellInput, 2);
+        Grid.SetColumn(cellInput, 1);
+        Grid.SetRow(padLabel, 3);
+        Grid.SetRow(padInput, 3);
+        Grid.SetColumn(padInput, 1);
+
+        fields.Children.Add(descriptionLabel);
+        fields.Children.Add(descriptionInput);
+        fields.Children.Add(mapLabel);
+        fields.Children.Add(mapInput);
+        fields.Children.Add(cellLabel);
+        fields.Children.Add(cellInput);
+        fields.Children.Add(padLabel);
+        fields.Children.Add(padInput);
+
+        StackPanel actionButtons = new()
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8,
+            Children = { cancel, confirm }
+        };
+
+        StackPanel content = new()
+        {
+            Margin = new Thickness(16),
+            Spacing = 12,
+            Children =
+            {
+                fields,
+                getCurrent,
+                validationMessage,
+                actionButtons
+            }
+        };
+
+        dialog.Content = WrapWithShell(string.IsNullOrWhiteSpace(title) ? "Edit Fast Travel" : title, content);
+        Show(dialog);
+        return result;
+    }
+
     private static bool? ShowSkillRuleEditorDialog(SkillRuleEditorDialogViewModel vm, string title)
     {
         Window dialog = CreateBaseDialog(string.IsNullOrWhiteSpace(title) ? "Edit Rules" : title);
@@ -375,7 +505,7 @@ public class DialogService : IDialogService
         };
         help[!TextBlock.ForegroundProperty] = new global::Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SkuaMutedTextBrush");
 
-        Button confirm = new() { Content = "Confirm", MinWidth = 84, Classes = { "skua-button", "primary" } };
+        Button confirm = new() { Content = "Confirm", MinWidth = 84, Classes = { "skua-button", "skua-primary" } };
         Button cancel = new() { Content = "Cancel", MinWidth = 84, Classes = { "skua-button" }, IsCancel = true };
         confirm.IsDefault = true;
 
@@ -421,9 +551,48 @@ public class DialogService : IDialogService
         return result;
     }
 
+    private static string GetCurrentAccountName()
+    {
+        try
+        {
+            var bot = Ioc.Default.GetService<IScriptInterface>();
+            if (bot?.Player != null && !string.IsNullOrWhiteSpace(bot.Player.Username) && bot.Player.Username != "loginInfo.strUsername")
+                return bot.Player.Username.Trim();
+
+            if (bot?.Servers != null && !string.IsNullOrWhiteSpace(bot.Servers.CachedUsername))
+                return bot.Servers.CachedUsername.Trim();
+
+            string[] args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if ((args[i] == "-u" || args[i] == "--user") && !string.IsNullOrWhiteSpace(args[i + 1]))
+                    return args[i + 1].Trim();
+            }
+        }
+        catch { }
+        return string.Empty;
+    }
+
+    private static string ResolveOptionContainerTitle(string? title)
+    {
+        string accountName = GetCurrentAccountName();
+        if (string.IsNullOrWhiteSpace(title) || title == "Script Options" || title == nameof(OptionContainerViewModel))
+        {
+            return string.IsNullOrWhiteSpace(accountName) ? "Script Options" : $"Script Options - {accountName}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(accountName) && !title.Contains(accountName, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"{title} - {accountName}";
+        }
+
+        return title;
+    }
+
     private static bool? ShowOptionContainerDialog(OptionContainerViewModel vm, string title)
     {
-        Window dialog = CreateBaseDialog(string.IsNullOrWhiteSpace(title) ? "Script Options" : title);
+        string resolvedTitle = ResolveOptionContainerTitle(title);
+        Window dialog = CreateBaseDialog(resolvedTitle);
         dialog.SizeToContent = SizeToContent.Manual;
         dialog.Width = 560;
         dialog.MinWidth = 460;
@@ -450,7 +619,7 @@ public class DialogService : IDialogService
         {
             Content = "Save",
             MinWidth = 84,
-            Classes = { "skua-button", "primary" },
+            Classes = { "skua-button", "skua-primary" },
             IsDefault = true
         };
 
@@ -516,7 +685,7 @@ public class DialogService : IDialogService
         Grid.SetRow(buttonPanel, 1);
         rootLayout.Children.Add(buttonPanel);
 
-        dialog.Content = WrapWithShell(string.IsNullOrWhiteSpace(title) ? "Script Options" : title, rootLayout);
+        dialog.Content = WrapWithShell(resolvedTitle, rootLayout);
         Show(dialog);
         return result;
     }
@@ -546,6 +715,15 @@ public class DialogService : IDialogService
     {
         Window dialog = CreateBaseDialog(title);
         dialog.Width = (message.Length > 200 || message.Contains('\n')) ? 560 : 460;
+        dialog.SizeToContent = SizeToContent.Manual;
+        dialog.CanResize = true;
+
+        double maxScreenHeight = 720;
+        var screen = Skua.Shared.Avalonia.Services.WindowPlacementHelper.GetTargetScreen(dialog);
+        if (screen != null)
+            maxScreenHeight = Math.Max(160, screen.WorkingArea.Height / screen.Scaling * 0.85);
+        dialog.MinHeight = 160;
+        dialog.MaxHeight = maxScreenHeight;
 
         SelectableTextBlock label = new()
         {
@@ -554,11 +732,12 @@ public class DialogService : IDialogService
             FontSize = 13,
             LineHeight = 20
         };
+        label.Measure(new Size(dialog.Width - 34, double.PositiveInfinity));
+        dialog.Height = Math.Min(maxScreenHeight, Math.Max(dialog.MinHeight, label.DesiredSize.Height + 112));
 
         ScrollViewer scrollViewer = new()
         {
             Content = label,
-            MaxHeight = 360,
             HorizontalScrollBarVisibility = global::Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = global::Avalonia.Controls.Primitives.ScrollBarVisibility.Auto
         };
@@ -566,8 +745,7 @@ public class DialogService : IDialogService
         Button copyButton = new()
         {
             Content = "Copy",
-            MinWidth = 74,
-            Classes = { "skua-button" }
+            Classes = { "skua-button", "w84" }
         };
         copyButton.Click += async (_, _) =>
         {
@@ -598,7 +776,7 @@ public class DialogService : IDialogService
 
             if (text == "OK" || text == "Yes")
             {
-                button.Classes.Add("primary");
+                button.Classes.Add("skua-primary");
                 button.IsDefault = true;
             }
             else if (text == "Cancel" || text == "No")
@@ -623,16 +801,16 @@ public class DialogService : IDialogService
         footerPanel.Children.Add(copyButton);
         footerPanel.Children.Add(buttonPanel);
 
-        StackPanel content = new()
+        Grid content = new()
         {
             Margin = new Thickness(16),
-            Spacing = 16,
-            Children =
-            {
-                scrollViewer,
-                footerPanel
-            }
+            RowDefinitions = new RowDefinitions("*,Auto"),
+            RowSpacing = 16
         };
+        Grid.SetRow(scrollViewer, 0);
+        Grid.SetRow(footerPanel, 1);
+        content.Children.Add(scrollViewer);
+        content.Children.Add(footerPanel);
 
         dialog.Content = WrapWithShell(title, content);
         Show(dialog);
@@ -647,11 +825,10 @@ public class DialogService : IDialogService
             Width = 420,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.Manual,
-            SystemDecorations = SystemDecorations.BorderOnly,
+            WindowDecorations = WindowDecorations.BorderOnly,
             ExtendClientAreaToDecorationsHint = true,
-            ExtendClientAreaChromeHints = global::Avalonia.Platform.ExtendClientAreaChromeHints.NoChrome,
             ExtendClientAreaTitleBarHeightHint = 32,
-            Topmost = true,
+            CanResize = false,
             ShowActivated = true,
             Classes = { "skua" }
         };
@@ -689,9 +866,9 @@ public class DialogService : IDialogService
             Child = layout,
             BoxShadow = new BoxShadows(new BoxShadow
             {
-                Blur = 24,
-                Spread = 4,
-                Color = Color.FromArgb(180, 0, 0, 0)
+                Blur = 12,
+                Spread = 2,
+                Color = Color.FromArgb(140, 0, 0, 0)
             })
         };
         rootBorder[!Border.BorderBrushProperty] = new global::Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SkuaBorderBrush");
@@ -700,18 +877,20 @@ public class DialogService : IDialogService
         return rootBorder;
     }
 
-    private static void Show(Window dialog)
+    // initialFocus: the control that takes focus when the dialog opens (e.g. an input box); otherwise the default button.
+    private static void Show(Window dialog, Control? initialFocus = null)
     {
+        Skua.Shared.Avalonia.Services.PointerCaptureReset.Release();
         Skua.Shared.Avalonia.Services.WindowPlacementHelper.CenterOnActiveScreen(dialog);
 
         Window? owner = GetOwner();
         if (owner != null)
         {
-            ShowModalAndBlock(dialog, owner);
+            ShowModalAndBlock(dialog, owner, initialFocus);
             return;
         }
 
-        ShowAndBlock(dialog);
+        ShowAndBlock(dialog, initialFocus);
     }
 
     private static Window? GetOwner()
@@ -730,11 +909,11 @@ public class DialogService : IDialogService
         return (desktop.MainWindow?.IsVisible == true && desktop.MainWindow.Position.X > -10000) ? desktop.MainWindow : null;
     }
 
-    private static void ShowModalAndBlock(Window dialog, Window owner)
+    private static void ShowModalAndBlock(Window dialog, Window owner, Control? initialFocus)
     {
         using CancellationTokenSource closedCts = new();
         void OnClosed(object? _, EventArgs __) => closedCts.Cancel();
-        void OnOpened(object? _, EventArgs __) => FocusDefaultDialogAction(dialog);
+        void OnOpened(object? _, EventArgs __) => FocusDefaultDialogAction(dialog, initialFocus);
 
         dialog.Closed += OnClosed;
         dialog.Opened += OnOpened;
@@ -755,11 +934,11 @@ public class DialogService : IDialogService
         }
     }
 
-    private static void ShowAndBlock(Window dialog)
+    private static void ShowAndBlock(Window dialog, Control? initialFocus)
     {
         using CancellationTokenSource closedCts = new();
         void OnClosed(object? _, EventArgs __) => closedCts.Cancel();
-        void OnOpened(object? _, EventArgs __) => FocusDefaultDialogAction(dialog);
+        void OnOpened(object? _, EventArgs __) => FocusDefaultDialogAction(dialog, initialFocus);
 
         dialog.Closed += OnClosed;
         dialog.Opened += OnOpened;
@@ -780,10 +959,20 @@ public class DialogService : IDialogService
         }
     }
 
-    private static void FocusDefaultDialogAction(Window dialog)
+    private static void FocusDefaultDialogAction(Window dialog, Control? initialFocus)
     {
         dialog.Activate();
+        // In the tab host, keep the tabs' game windows below the dialog so it is never hidden behind the game.
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: Views.TabbedHostWindow host })
+            host.KeepGameWindowsBelowHostWindows();
         dialog.Focus();
+        if (initialFocus?.Focus() == true)
+        {
+            // Select any prefilled text (e.g. the last quest ID) so typing replaces it.
+            (initialFocus as TextBox)?.SelectAll();
+            return;
+        }
+
         dialog.GetVisualDescendants()
             .OfType<Button>()
             .FirstOrDefault(b => b.IsDefault)?

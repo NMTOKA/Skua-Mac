@@ -1,3 +1,4 @@
+using AnimatedImage.Avalonia;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -6,6 +7,8 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Material.Icons;
+using Material.Icons.Avalonia;
 using System;
 using System.ComponentModel;
 
@@ -16,10 +19,55 @@ public partial class WindowTitleBar : UserControl
     public static readonly StyledProperty<string> TitleTextProperty =
         AvaloniaProperty.Register<WindowTitleBar, string>(nameof(TitleText), "VibeSkua");
 
-    private static readonly IImage DefaultIconSource = LoadDefaultIconSource();
+    private static readonly Uri BuiltInIconUri = new("avares://Skua.Shared.Avalonia/Assets/SkuaShellImage.png");
+    private static IImage? _defaultIconSource;
+    private static string? _artworkPath;
+    private Bitmap? _artworkBitmap;
+    private bool _usesInstanceArtwork;
+
+    public static event Action<string?>? ArtworkPathChanged;
+
+    public static void SetArtworkPath(string? path)
+    {
+        _artworkPath = string.IsNullOrWhiteSpace(path) ? null : path;
+        ArtworkPathChanged?.Invoke(_artworkPath);
+    }
+
+    /// <summary>
+    /// Sets the icon title bars show when none is given, so each app can use its own. Title bars created
+    /// before the call keep the old one. The image is loaded here: if the URI is malformed or does not
+    /// resolve to a loadable image, the current default is kept and this returns false.
+    /// </summary>
+    public static bool SetDefaultIcon(string avaresUri)
+    {
+        try
+        {
+            _defaultIconSource = LoadIcon(new Uri(avaresUri));
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    public void SetInstanceArtworkPath(string? path)
+    {
+        _usesInstanceArtwork = true;
+        LoadArtworkPath(path);
+    }
 
     public static readonly StyledProperty<IImage?> IconSourceProperty =
-        AvaloniaProperty.Register<WindowTitleBar, IImage?>(nameof(IconSource), DefaultIconSource);
+        AvaloniaProperty.Register<WindowTitleBar, IImage?>(nameof(IconSource));
+
+    public static readonly StyledProperty<bool> UseAccentBackgroundProperty =
+        AvaloniaProperty.Register<WindowTitleBar, bool>(nameof(UseAccentBackground), false);
+
+    public bool UseAccentBackground
+    {
+        get => GetValue(UseAccentBackgroundProperty);
+        set => SetValue(UseAccentBackgroundProperty, value);
+    }
 
     /// <summary>
     /// Raised before the maximise button or a title bar double-click zooms the window. Set Cancel to zoom some
@@ -42,6 +90,20 @@ public partial class WindowTitleBar : UserControl
     public WindowTitleBar()
     {
         InitializeComponent();
+        SetCurrentValue(IconSourceProperty, _defaultIconSource ??= LoadIcon(BuiltInIconUri));
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == UseAccentBackgroundProperty)
+                ApplyAccentForeground();
+        };
+        Loaded += (_, _) =>
+        {
+            ArtworkPathChanged -= ApplyArtworkPath;
+            ArtworkPathChanged += ApplyArtworkPath;
+            ApplyArtworkPath(_artworkPath);
+            ApplyAccentForeground();
+        };
+        Unloaded += (_, _) => ArtworkPathChanged -= ApplyArtworkPath;
         PointerPressed += OnTitleBarPointerPressed;
         MinimizeButton.Click += OnMinimizeClicked;
         MaximizeButton.Click += OnMaximizeClicked;
@@ -50,9 +112,97 @@ public partial class WindowTitleBar : UserControl
             UseMacChrome();
         Loaded += (_, _) =>
         {
-            if (TopLevel.GetTopLevel(this) is Window window && !window.CanResize)
+            if (TopLevel.GetTopLevel(this) is not Window window)
+                return;
+
+            if (!window.CanResize)
                 MaximizeButton.IsVisible = false;
+
+            UpdateMaximizeGlyph(window.WindowState);
+            window.PropertyChanged += OnWindowPropertyChanged;
+            if (window.CanResize)
+                MaximizedResizeGuard.Attach(window);
         };
+        Unloaded += (_, _) =>
+        {
+            if (TopLevel.GetTopLevel(this) is Window window)
+            {
+                window.PropertyChanged -= OnWindowPropertyChanged;
+                MaximizedResizeGuard.Detach(window);
+            }
+        };
+    }
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty && e.NewValue is WindowState state)
+            UpdateMaximizeGlyph(state);
+    }
+
+    private void UpdateMaximizeGlyph(WindowState state)
+    {
+        bool maximized = state == WindowState.Maximized;
+        MaximizeButton.Content = new MaterialIcon
+        {
+            Kind = maximized ? MaterialIconKind.WindowRestore : MaterialIconKind.WindowMaximize,
+            Width = 12,
+            Height = 12
+        };
+        ToolTip.SetTip(MaximizeButton, maximized ? "Restore" : "Maximize");
+    }
+
+    private void ApplyAccentForeground()
+    {
+        string resourceKey = UseAccentBackground ? "SkuaAccentForegroundBrush" : "SkuaAccentBrush";
+        if (!TryGetResource(resourceKey, ActualThemeVariant, out object? resource) || resource is not IBrush brush)
+            return;
+
+        TitleTextBlock.Foreground = brush;
+        MinimizeButton.Foreground = brush;
+        MaximizeButton.Foreground = brush;
+        CloseButton.Foreground = brush;
+    }
+
+    private void ApplyArtworkPath(string? path)
+    {
+        if (_usesInstanceArtwork)
+            return;
+
+        LoadArtworkPath(path);
+    }
+
+    private void LoadArtworkPath(string? path)
+    {
+        ArtworkImage.ClearValue(ImageBehavior.AnimatedSourceProperty);
+        _artworkBitmap?.Dispose();
+        _artworkBitmap = null;
+
+        if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path))
+        {
+            ArtworkImage.Source = null;
+            return;
+        }
+
+        try
+        {
+            if (string.Equals(System.IO.Path.GetExtension(path), ".gif", StringComparison.OrdinalIgnoreCase))
+            {
+                ArtworkImage.Source = null;
+                ImageBehavior.SetAnimatedSource(ArtworkImage, new Uri(path, UriKind.Absolute));
+                return;
+            }
+
+            _artworkBitmap = new Bitmap(path);
+            ArtworkImage.Source = _artworkBitmap;
+        }
+        catch (Exception)
+        {
+            ArtworkImage.ClearValue(ImageBehavior.AnimatedSourceProperty);
+            _artworkBitmap?.Dispose();
+            _artworkBitmap = null;
+            ArtworkImage.Source = null;
+            // Keep the normal themed title bar if the selected image cannot be loaded.
+        }
     }
 
     // A standard macOS title bar: 28 points high, with a small centred title.
@@ -79,9 +229,8 @@ public partial class WindowTitleBar : UserControl
         {
             if (TopLevel.GetTopLevel(this) is not Window window)
                 return;
-            window.SystemDecorations = SystemDecorations.Full;
+            window.WindowDecorations = WindowDecorations.Full;
             window.ExtendClientAreaToDecorationsHint = true;
-            window.ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.PreferSystemChrome;
             window.ExtendClientAreaTitleBarHeightHint = MacTitleBarHeight;
         };
     }
@@ -91,11 +240,12 @@ public partial class WindowTitleBar : UserControl
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed || TopLevel.GetTopLevel(this) is not Window window)
             return;
 
-        // macOS: double-clicking a title bar zooms the window.
-        if (OperatingSystem.IsMacOS() && e.ClickCount == 2)
+        // Double-clicking a title bar zooms the window (always on macOS, where the zoom button is a traffic light).
+        if (e.ClickCount == 2)
         {
-            if (window.CanResize)
+            if (window.CanResize && (OperatingSystem.IsMacOS() || MaximizeButton.IsVisible))
                 ToggleMaximized(window);
+            e.Handled = true;
             return;
         }
 
@@ -132,10 +282,12 @@ public partial class WindowTitleBar : UserControl
             window.Close();
     }
 
-    private static IImage LoadDefaultIconSource()
+    private static IImage LoadIcon(Uri uri)
     {
         // Keep shell icon parity with WPF title bar artwork so badge tint behavior matches.
-        using var stream = AssetLoader.Open(new Uri("avares://Skua.Shared.Avalonia/Assets/SkuaShellImage.png"));
-        return new Bitmap(stream);
+        using var stream = AssetLoader.Open(uri);
+        // The source is 2000x2000 but drawn at 30 DIP; decoding at full size and letting the renderer
+        // shrink it 60x+ aliases badly, so pre-scale (128 px covers up to 400% DPI).
+        return Bitmap.DecodeToWidth(stream, 128, BitmapInterpolationMode.HighQuality);
     }
 }

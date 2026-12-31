@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 
 namespace Skua.Core.Services;
 
@@ -24,7 +25,7 @@ public class UnifiedSettingsService
 
         Directory.CreateDirectory(ClientFileSources.SkuaDIR);
 
-        _fileMutex = new Mutex(false, @"Global\VibeSkua.Settings.IO");
+        _fileMutex = new Mutex(false, ClientFileSources.GlobalName("VibeSkua.Settings.IO"));
     }
 
     public void Initialize(AppRole role)
@@ -36,9 +37,11 @@ public class UnifiedSettingsService
 
             _currentRole = role;
 
+            bool mutexAcquired = false;
             try
             {
-                _fileMutex.WaitOne();
+                mutexAcquired = AcquireFileMutex();
+                DeleteLeftoverTempFiles();
 
                 if (!File.Exists(ClientFileSources.SkuaSettingsDIR))
                 {
@@ -63,58 +66,116 @@ public class UnifiedSettingsService
             }
             finally
             {
-                _fileMutex.ReleaseMutex();
+                if (mutexAcquired)
+                    _fileMutex.ReleaseMutex();
             }
         }
     }
 
-    public T? Get<T>(string key)
+    public bool TryGet<T>(string key, out T? value)
     {
         lock (_lock)
         {
             try
             {
                 PropertyInfo? sharedProp = FindPropertyByJsonName(_root.Shared.GetType(), key);
-                if (sharedProp?.GetValue(_root.Shared) is object sharedVal && !IsDefaultOrEmpty(sharedVal))
+                if (sharedProp != null)
                 {
-                    if (typeof(T).IsAssignableFrom(sharedVal.GetType()))
-                        return (T)sharedVal;
+                    object? sharedVal = sharedProp.GetValue(_root.Shared);
+                    if (sharedVal is not null && !IsDefaultOrEmpty(sharedVal))
+                    {
+                        if (typeof(T).IsAssignableFrom(sharedVal.GetType()))
+                        {
+                            value = (T)sharedVal;
+                            return true;
+                        }
+                    }
                 }
 
                 if (_currentRole == AppRole.Manager)
                 {
                     PropertyInfo? managerProp = FindPropertyByJsonName(_root.Manager.GetType(), key);
-                    if (managerProp?.GetValue(_root.Manager) is object managerVal && !IsDefaultOrEmpty(managerVal))
-                        if (typeof(T).IsAssignableFrom(managerVal.GetType()))
-                            return (T)managerVal;
+                    if (managerProp != null)
+                    {
+                        object? managerVal = managerProp.GetValue(_root.Manager);
+                        if (managerVal is not null && !IsDefaultOrEmpty(managerVal))
+                        {
+                            if (typeof(T).IsAssignableFrom(managerVal.GetType()))
+                            {
+                                value = (T)managerVal;
+                                return true;
+                            }
+                        }
+                    }
 
                     PropertyInfo? clientProp = FindPropertyByJsonName(_root.Client.GetType(), key);
-                    if (clientProp?.GetValue(_root.Client) is object clientVal && !IsDefaultOrEmpty(clientVal))
-                        if (typeof(T).IsAssignableFrom(clientVal.GetType()))
-                            return (T)clientVal;
+                    if (clientProp != null)
+                    {
+                        object? clientVal = clientProp.GetValue(_root.Client);
+                        if (clientVal is not null && !IsDefaultOrEmpty(clientVal))
+                        {
+                            if (typeof(T).IsAssignableFrom(clientVal.GetType()))
+                            {
+                                value = (T)clientVal;
+                                return true;
+                            }
+                        }
+                    }
                 }
                 else
                 {
                     PropertyInfo? clientProp = FindPropertyByJsonName(_root.Client.GetType(), key);
-                    if (clientProp?.GetValue(_root.Client) is object clientVal && !IsDefaultOrEmpty(clientVal))
-                        if (typeof(T).IsAssignableFrom(clientVal.GetType()))
-                            return (T)clientVal;
+                    if (clientProp != null)
+                    {
+                        object? clientVal = clientProp.GetValue(_root.Client);
+                        if (clientVal is not null && !IsDefaultOrEmpty(clientVal))
+                        {
+                            if (typeof(T).IsAssignableFrom(clientVal.GetType()))
+                            {
+                                value = (T)clientVal;
+                                return true;
+                            }
+                        }
+                    }
 
                     PropertyInfo? managerProp = FindPropertyByJsonName(_root.Manager.GetType(), key);
-                    if (managerProp?.GetValue(_root.Manager) is object managerVal && !IsDefaultOrEmpty(managerVal))
-                        if (typeof(T).IsAssignableFrom(managerVal.GetType()))
-                            return (T)managerVal;
+                    if (managerProp != null)
+                    {
+                        object? managerVal = managerProp.GetValue(_root.Manager);
+                        if (managerVal is not null && !IsDefaultOrEmpty(managerVal))
+                        {
+                            if (typeof(T).IsAssignableFrom(managerVal.GetType()))
+                            {
+                                value = (T)managerVal;
+                                return true;
+                            }
+                        }
+                    }
                 }
 
-                if (sharedProp?.GetValue(_root.Shared) is object sVal && typeof(T).IsAssignableFrom(sVal.GetType()))
-                    return (T)sVal;
+                if (sharedProp != null)
+                {
+                    object? sVal = sharedProp.GetValue(_root.Shared);
+                    if (sVal is not null && typeof(T).IsAssignableFrom(sVal.GetType()))
+                    {
+                        value = (T)sVal;
+                        return true;
+                    }
+                }
             }
             catch (Exception)
             {
             }
 
-            return default;
+            value = default;
+            return false;
         }
+    }
+
+    public T? Get<T>(string key)
+    {
+        TryGet<T>(key, out T? value);
+        return value;
     }
 
     private static bool IsDefaultOrEmpty(object val)
@@ -128,40 +189,71 @@ public class UnifiedSettingsService
 
     public T Get<T>(string key, T defaultValue)
     {
-        T? value = Get<T>(key);
-        return value is null || value.Equals(default(T)) ? defaultValue : value;
+        if (TryGet<T>(key, out T? value) && value is not null)
+        {
+            if (value is string s && string.IsNullOrEmpty(s) && defaultValue is string defaultStr && !string.IsNullOrEmpty(defaultStr))
+                return defaultValue;
+
+            return value;
+        }
+        return defaultValue;
     }
 
+    /// <summary>
+    /// Changes one setting and saves it on top of what is in the file now, so settings other VibeSkua processes
+    /// saved are kept. Throws when the file cannot be read or written; the file then keeps its old content.
+    /// </summary>
     public void Set<T>(string key, T value)
     {
         lock (_lock)
         {
+            bool mutexAcquired = false;
             try
             {
-                PropertyInfo? sharedProp = FindPropertyByJsonName(_root.Shared.GetType(), key);
-                if (sharedProp != null)
-                {
-                    sharedProp.SetValue(_root.Shared, value);
-                }
-
-                PropertyInfo? clientProp = FindPropertyByJsonName(_root.Client.GetType(), key);
-                if (clientProp != null)
-                {
-                    clientProp.SetValue(_root.Client, value);
-                }
-
-                PropertyInfo? managerProp = FindPropertyByJsonName(_root.Manager.GetType(), key);
-                if (managerProp != null)
-                {
-                    managerProp.SetValue(_root.Manager, value);
-                }
-
-                SaveSettings();
+                mutexAcquired = AcquireFileMutex();
+                RefreshFromFile();
+                SetAndSave(key, value);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (IsFileAccessError(ex))
             {
                 Console.WriteLine($"Error setting value for key '{key}': {ex.Message}");
+                throw new InvalidOperationException($"Failed to save setting '{key}'.", ex);
             }
+            finally
+            {
+                if (mutexAcquired)
+                    _fileMutex.ReleaseMutex();
+            }
+        }
+    }
+
+    private void SetAndSave<T>(string key, T value)
+    {
+        PropertyInfo? sharedProp = FindPropertyByJsonName(_root.Shared.GetType(), key);
+        PropertyInfo? clientProp = FindPropertyByJsonName(_root.Client.GetType(), key);
+        PropertyInfo? managerProp = FindPropertyByJsonName(_root.Manager.GetType(), key);
+
+        object? previousSharedValue = sharedProp?.GetValue(_root.Shared);
+        object? previousClientValue = clientProp?.GetValue(_root.Client);
+        object? previousManagerValue = managerProp?.GetValue(_root.Manager);
+
+        try
+        {
+            sharedProp?.SetValue(_root.Shared, value);
+            clientProp?.SetValue(_root.Client, value);
+            managerProp?.SetValue(_root.Manager, value);
+
+            SaveSettings();
+        }
+        catch (Exception ex)
+        {
+            // Keep the in-memory settings consistent with the last successfully persisted state.
+            sharedProp?.SetValue(_root.Shared, previousSharedValue);
+            clientProp?.SetValue(_root.Client, previousClientValue);
+            managerProp?.SetValue(_root.Manager, previousManagerValue);
+
+            Console.WriteLine($"Error setting value for key '{key}': {ex.Message}");
+            throw new InvalidOperationException($"Failed to save setting '{key}'.", ex);
         }
     }
 
@@ -496,32 +588,30 @@ public class UnifiedSettingsService
         {
             if (File.Exists(ClientFileSources.SkuaSettingsDIR))
             {
-                string json = File.ReadAllText(ClientFileSources.SkuaSettingsDIR);
-                JsonSerializerOptions options = GetJsonOptions();
-                SettingsRoot? loaded = JsonSerializer.Deserialize<SettingsRoot>(json, options);
+                SettingsRoot? loaded = ReadSettingsFile();
 
                 if (loaded != null)
                 {
                     _root = loaded;
-                    if (_root.FormatVersion == 0)
-                        _root.FormatVersion = 1;
-
-                    _root.Shared ??= new SharedSettings();
-                    _root.Client ??= new ClientSettings();
-                    _root.Manager ??= new ManagerSettings();
-
-                    _root.Shared.InitializeDefaults();
-                    _root.Client.InitializeDefaults();
-                    _root.Manager.InitializeDefaults();
-
                     if (CleanupDeprecatedKeys())
-                        SaveSettings();
+                    {
+                        // The loaded values are good either way; a failed cleanup save is retried by the next save.
+                        try { SaveSettings(); }
+                        catch (Exception ex) { Console.WriteLine($"Error saving settings cleanup: {ex.Message}"); }
+                    }
                 }
                 else
                 {
                     _root = SettingsRoot.CreateDefaults();
                 }
             }
+        }
+        catch (Exception ex) when (IsFileAccessError(ex))
+        {
+            // The file is in use, not corrupt: leave it alone. Every save reads it again first, so these defaults
+            // never replace it.
+            Console.WriteLine($"Settings file could not be read, using defaults for now: {ex.Message}");
+            _root = SettingsRoot.CreateDefaults();
         }
         catch (Exception ex)
         {
@@ -531,32 +621,129 @@ public class UnifiedSettingsService
         }
     }
 
-    private void SaveSettings()
+    /// <summary>
+    /// Takes over the file's current content before a save, so the save does not write back old values or defaults.
+    /// Throws when the file cannot be read, or is corrupt and no copy of it could be kept. A corrupt file is set aside and the settings in memory are kept.
+    /// Call with the file mutex held.
+    /// </summary>
+    private void RefreshFromFile()
+    {
+        if (!File.Exists(ClientFileSources.SkuaSettingsDIR))
+            return;
+
+        try
+        {
+            _root = ReadSettingsFile() ?? _root;
+        }
+        catch (Exception ex) when (!IsFileAccessError(ex))
+        {
+            Console.WriteLine($"Settings file is corrupt, kept the current settings: {ex.Message}");
+            // The save that follows replaces the file, and it may be the only one holding the user's accounts.
+            if (!BackupCorruptFile())
+                throw new IOException("The settings file is corrupt and could not be backed up, so it was not replaced.", ex);
+        }
+    }
+
+    private static bool IsFileAccessError(Exception ex) => ex is IOException or UnauthorizedAccessException;
+
+    // Left by a process that was killed in the middle of a save. Call with the file mutex held: no save is under way then.
+    private static void DeleteLeftoverTempFiles()
     {
         try
         {
-            _fileMutex.WaitOne();
+            foreach (string file in Directory.EnumerateFiles(ClientFileSources.SkuaDIR, Path.GetFileName(ClientFileSources.SkuaSettingsDIR) + ".*.tmp"))
+                File.Delete(file);
+        }
+        catch (Exception ex) when (IsFileAccessError(ex))
+        {
+            Console.WriteLine($"Could not delete leftover temporary settings files: {ex.Message}");
+        }
+    }
 
-            string tempFile = ClientFileSources.SkuaSettingsDIR + ".tmp";
-
-            JsonSerializerOptions options = GetJsonOptions();
-            string json = JsonSerializer.Serialize(_root, options);
-            File.WriteAllText(tempFile, json);
-
-            if (File.Exists(ClientFileSources.SkuaSettingsDIR))
+    // Antivirus, sync and backup tools can hold the file for a moment, so a failed access is retried for about a second.
+    private static T RetryFileAccess<T>(Func<T> action)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
             {
-                File.Delete(ClientFileSources.SkuaSettingsDIR);
+                return action();
+            }
+            catch (Exception ex) when (IsFileAccessError(ex) && attempt < 10)
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads and normalizes the settings file; null when it holds no settings object. Throws on a read or parse
+    /// error. Call with the file mutex held.
+    /// </summary>
+    private SettingsRoot? ReadSettingsFile()
+    {
+        string json = RetryFileAccess(() => File.ReadAllText(ClientFileSources.SkuaSettingsDIR));
+        SettingsRoot? loaded = JsonSerializer.Deserialize<SettingsRoot>(json, GetJsonOptions());
+        if (loaded == null)
+            return null;
+
+        if (loaded.FormatVersion == 0)
+            loaded.FormatVersion = 1;
+
+        loaded.Shared ??= new SharedSettings();
+        loaded.Client ??= new ClientSettings();
+        loaded.Manager ??= new ManagerSettings();
+
+        loaded.Shared.InitializeDefaults();
+        loaded.Client.InitializeDefaults();
+        loaded.Manager.InitializeDefaults();
+        return loaded;
+    }
+
+    private void SaveSettings()
+    {
+        bool mutexAcquired = false;
+        try
+        {
+            mutexAcquired = AcquireFileMutex();
+
+            // A name of its own, so not even a process that doesn't hold the mutex (an older version, a leftover of
+            // a crash) can have its content moved into place by this save.
+            string tempFile = $"{ClientFileSources.SkuaSettingsDIR}.{Environment.ProcessId}-{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (FileStream stream = new(tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    JsonSerializer.Serialize(stream, _root, GetJsonOptions());
+                    // On disk before it replaces the last good file, so a power cut can't leave an empty one.
+                    stream.Flush(flushToDisk: true);
+                }
+
+                // Replace the destination directly so a failed write does not delete the last good settings file.
+                RetryFileAccess(() =>
+                {
+                    File.Move(tempFile, ClientFileSources.SkuaSettingsDIR, overwrite: true);
+                    return true;
+                });
+            }
+            catch
+            {
+                try { File.Delete(tempFile); } catch { }
+                throw;
             }
 
-            File.Move(tempFile, ClientFileSources.SkuaSettingsDIR, overwrite: true);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error saving settings: {ex.Message}");
+            // Signal cross-process settings change event
+            try
+            {
+                using EventWaitHandle notifyEvent = new(false, EventResetMode.AutoReset, ClientFileSources.GlobalName("VibeSkua.Settings.Changed"));
+                notifyEvent.Set();
+            }
+            catch { }
         }
         finally
         {
-            _fileMutex.ReleaseMutex();
+            if (mutexAcquired)
+                _fileMutex.ReleaseMutex();
         }
     }
 
@@ -611,18 +798,28 @@ public class UnifiedSettingsService
         return changed;
     }
 
-    private void BackupCorruptFile()
+    /// <summary>Moves a corrupt settings file aside. False when that failed; the file is then still in place.</summary>
+    private static bool BackupCorruptFile()
     {
         try
         {
             if (File.Exists(ClientFileSources.SkuaSettingsDIR))
             {
-                string backupPath = ClientFileSources.SkuaSettingsDIR + ".corrupt";
-                File.Copy(ClientFileSources.SkuaSettingsDIR, backupPath, overwrite: true);
-                File.Delete(ClientFileSources.SkuaSettingsDIR);
+                // One copy per incident: an earlier copy may be the only one that still holds the user's accounts.
+                string backupPath = $"{ClientFileSources.SkuaSettingsDIR}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss-fff}";
+                RetryFileAccess(() =>
+                {
+                    File.Move(ClientFileSources.SkuaSettingsDIR, backupPath, overwrite: false);
+                    return true;
+                });
             }
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Could not back up the corrupt settings file: {ex.Message}");
+            return false;
+        }
     }
 
     private JsonSerializerOptions GetJsonOptions()
@@ -657,25 +854,132 @@ public class UnifiedSettingsService
     {
         lock (_lock)
         {
-            _root.Shared.ApplicationVersion = ClientFileSources.AssemblyVersion;
-            SaveSettings();
-        }
-    }
-
-    public void ReloadSettings()
-    {
-        lock (_lock)
-        {
+            bool mutexAcquired = false;
             try
             {
-                _fileMutex.WaitOne();
-                LoadSettings();
+                mutexAcquired = AcquireFileMutex();
+                RefreshFromFile();
+                _root.Shared.ApplicationVersion = ClientFileSources.AssemblyVersion;
+                SaveSettings();
+            }
+            catch (Exception ex) when (IsFileAccessError(ex))
+            {
+                // Not worth failing the startup; the next start saves it again.
+                Console.WriteLine($"Error saving the application version: {ex.Message}");
             }
             finally
             {
-                _fileMutex.ReleaseMutex();
+                if (mutexAcquired)
+                    _fileMutex.ReleaseMutex();
             }
         }
+    }
+
+    public void ReloadSettings() => TryReloadSettings();
+
+    /// <summary>
+    /// Re-reads the settings file so changes other VibeSkua processes saved are seen. On a read or parse error the
+    /// settings in memory are kept and false is returned: falling back to defaults here would let the next save
+    /// write those defaults over the user's file. A missing file counts as success (memory is all there is).
+    /// </summary>
+    public bool TryReloadSettings()
+    {
+        lock (_lock)
+        {
+            bool mutexAcquired = false;
+            try
+            {
+                mutexAcquired = AcquireFileMutex();
+                if (!File.Exists(ClientFileSources.SkuaSettingsDIR))
+                    return true;
+
+                SettingsRoot? loaded = ReadSettingsFile();
+                if (loaded == null)
+                {
+                    Console.WriteLine("Error reloading settings: the file holds no settings; kept the current ones.");
+                    return false;
+                }
+
+                _root = loaded;
+                if (CleanupDeprecatedKeys())
+                {
+                    // The loaded values are good either way; a failed cleanup save is retried by the next save.
+                    try { SaveSettings(); }
+                    catch (Exception ex) { Console.WriteLine($"Error saving settings cleanup: {ex.Message}"); }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error reloading settings, kept the current ones: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                if (mutexAcquired)
+                    _fileMutex.ReleaseMutex();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reloads, changes and saves one setting as a single step under the cross-process file mutex, so a value
+    /// several processes edit (a shared list) never loses another process's change made in between. Returns false,
+    /// and writes nothing, when the reload fails; false too when the save fails (memory then keeps the old value).
+    /// <paramref name="change"/> must return a new value rather than modify the one it is given.
+    /// </summary>
+    public bool TryUpdate<T>(string key, T defaultValue, Func<T, T> change, out T result)
+    {
+        result = defaultValue;
+        lock (_lock)
+        {
+            bool mutexAcquired = false;
+            try
+            {
+                mutexAcquired = AcquireFileMutex();
+                if (!TryReloadSettings())
+                    return false;
+
+                T next = change(Get(key, defaultValue));
+                Set(key, next);
+                result = next;
+                return true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || IsFileAccessError(ex))
+            {
+                Console.WriteLine($"Error updating setting '{key}': {ex.Message}");
+                result = Get(key, defaultValue);
+                return false;
+            }
+            finally
+            {
+                if (mutexAcquired)
+                    _fileMutex.ReleaseMutex();
+            }
+        }
+    }
+
+    // Held only around reads and writes of one file, so a longer wait means another process is stuck.
+    private static readonly TimeSpan FileMutexTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Takes the cross-process file mutex; pair each call with one ReleaseMutex on the same thread. The mutex counts
+    /// nested calls of its owner, so a Set that calls SaveSettings never waits for itself. Always taken after _lock.
+    /// Throws an IOException, as any other failure to reach the file, when another process does not let go of it.
+    /// </summary>
+    private bool AcquireFileMutex()
+    {
+        try
+        {
+            if (!_fileMutex.WaitOne(FileMutexTimeout))
+                throw new IOException("Another VibeSkua process is holding the settings file.");
+        }
+        catch (AbandonedMutexException)
+        {
+            // A process exited while holding the mutex; this wait still acquired it. The file itself is whole:
+            // saves replace it in one step.
+        }
+        return true;
     }
 
     public void Dispose()

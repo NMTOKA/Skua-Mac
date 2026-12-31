@@ -64,15 +64,13 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
     {
         try
         {
-            Scripts.Clear();
-
-            progress?.Report("Fetching scripts...");
-            List<ScriptInfo> scripts = await GetScriptsInfo(refresh, token);
+            progress?.Report("Loading scripts...");
+            List<ScriptInfo> scripts = await Task.Run(() => GetScriptsInfo(refresh, token), token).ConfigureAwait(false);
 
             progress?.Report($"Found {scripts.Count} scripts.");
-            _scripts.AddRange(scripts);
-
-            progress?.Report($"Fetched {scripts.Count} scripts.");
+            
+            _scripts.ReplaceRange(scripts);
+            progress?.Report($"Loaded {scripts.Count} scripts.");
             OnPropertyChanged(nameof(Scripts));
         }
         catch (TaskCanceledException)
@@ -107,31 +105,27 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
         string cacheFile = ClientFileSources.SkuaScriptsCacheFile;
         List<ScriptInfo>? scripts = null;
 
-        // 1. Fast path: Read from local disk cache if available, not explicitly refreshing, and cache is fresh (< 2 hours)
+        // 1. Fast path: Always read from local disk cache immediately if available and not explicitly refreshing
         if (!refresh && File.Exists(cacheFile))
         {
             try
             {
-                bool isCacheFresh = (DateTime.UtcNow - File.GetLastWriteTimeUtc(cacheFile)) <= TimeSpan.FromHours(2);
-                if (isCacheFresh)
+                string cachedJson = await File.ReadAllTextAsync(cacheFile, token).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(cachedJson))
                 {
-                    string cachedJson = await File.ReadAllTextAsync(cacheFile, token);
-                    if (!string.IsNullOrWhiteSpace(cachedJson))
-                    {
-                        scripts = JsonConvert.DeserializeObject<List<ScriptInfo>>(cachedJson);
-                    }
+                    scripts = JsonConvert.DeserializeObject<List<ScriptInfo>>(cachedJson);
                 }
             }
             catch { }
         }
 
-        // 2. Fetch from GitHub if no cache, stale cache, or refresh requested
+        // 2. Fetch from GitHub if no cache exists or explicit refresh requested
         if (scripts == null || !scripts.Any())
         {
             try
             {
-                using HttpResponseMessage response = await ValidatedHttpExtensions.GetAsync(HttpClients.GitHubRaw, _rawScriptsJsonUrl, token);
-                string content = await response.Content.ReadAsStringAsync(token);
+                using HttpResponseMessage response = await ValidatedHttpExtensions.GetAsync(HttpClients.GitHubRaw, _rawScriptsJsonUrl, token).ConfigureAwait(false);
+                string content = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(content))
                     throw new InvalidDataException("scripts.json is empty or null");
 
@@ -144,7 +138,7 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
                 {
                     string dir = Path.GetDirectoryName(cacheFile)!;
                     if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                    await File.WriteAllTextAsync(cacheFile, content, token);
+                    await File.WriteAllTextAsync(cacheFile, content, token).ConfigureAwait(false);
                 }
                 catch { }
             }
@@ -153,11 +147,34 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
                 // Gracefully fallback to existing cache if offline or GitHub request fails during background refresh
                 try
                 {
-                    string cachedJson = await File.ReadAllTextAsync(cacheFile, token);
+                    string cachedJson = await File.ReadAllTextAsync(cacheFile, token).ConfigureAwait(false);
                     scripts = JsonConvert.DeserializeObject<List<ScriptInfo>>(cachedJson);
                 }
                 catch { }
             }
+        }
+        else if (!refresh && File.Exists(cacheFile) && (DateTime.UtcNow - File.GetLastWriteTimeUtc(cacheFile)) > TimeSpan.FromHours(12))
+        {
+            // Cache was served immediately, but is older than 12 hours: trigger background refresh silently!
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using HttpResponseMessage response = await ValidatedHttpExtensions.GetAsync(HttpClients.GitHubRaw, _rawScriptsJsonUrl, CancellationToken.None).ConfigureAwait(false);
+                    string content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(content))
+                    {
+                        var freshScripts = JsonConvert.DeserializeObject<List<ScriptInfo>>(content);
+                        if (freshScripts != null && freshScripts.Any())
+                        {
+                            string dir = Path.GetDirectoryName(cacheFile)!;
+                            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                            await File.WriteAllTextAsync(cacheFile, content).ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch { }
+            });
         }
 
         // 3. Apply creation dates from memory-cached dictionary
@@ -177,26 +194,23 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
 
                 if (!string.IsNullOrEmpty(fileToRead))
                 {
-                    var rawDict = JsonConvert.DeserializeObject<Dictionary<string, DateTime>>(File.ReadAllText(fileToRead));
-                    if (rawDict != null)
-                    {
-                        _cachedDates = new Dictionary<string, DateTime>(rawDict, StringComparer.OrdinalIgnoreCase);
+                    string datesJson = await File.ReadAllTextAsync(fileToRead, token).ConfigureAwait(false);
+                    _cachedDates = ParseScriptDates(datesJson);
 
-                        if (!File.Exists(primaryDatesFile))
+                    if (!File.Exists(primaryDatesFile))
+                    {
+                        try
                         {
-                            try
-                            {
-                                string dir = Path.GetDirectoryName(primaryDatesFile)!;
-                                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                                File.Copy(fileToRead, primaryDatesFile, overwrite: true);
-                            }
-                            catch { }
+                            string dir = Path.GetDirectoryName(primaryDatesFile)!;
+                            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                            File.Copy(fileToRead, primaryDatesFile, overwrite: true);
                         }
+                        catch { }
                     }
                 }
             }
 
-            if (_cachedDates != null)
+            if (_cachedDates != null && scripts != null)
             {
                 foreach (var s in scripts)
                 {
@@ -213,7 +227,24 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
         }
         catch { }
 
-        return scripts;
+        return scripts ?? new List<ScriptInfo>();
+    }
+
+    // Paths match ignoring case. A file renamed in the repo can be in the dates file under both casings; the older
+    // date is the script's creation.
+    private static Dictionary<string, DateTime> ParseScriptDates(string json)
+    {
+        Dictionary<string, DateTime> dates = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, DateTime>? raw = JsonConvert.DeserializeObject<Dictionary<string, DateTime>>(json);
+        if (raw == null)
+            return dates;
+
+        foreach (KeyValuePair<string, DateTime> entry in raw)
+        {
+            if (!dates.TryGetValue(entry.Key, out DateTime known) || entry.Value.ToUniversalTime() < known.ToUniversalTime())
+                dates[entry.Key] = entry.Value;
+        }
+        return dates;
     }
 
     public async Task UpdateScriptDatesAsync(IProgress<string>? progress, CancellationToken token)
@@ -226,11 +257,11 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
         {
             if (File.Exists(datesFile))
             {
-                dict = JsonConvert.DeserializeObject<Dictionary<string, DateTime>>(await File.ReadAllTextAsync(datesFile, token)) ?? new();
+                dict = ParseScriptDates(await File.ReadAllTextAsync(datesFile, token));
             }
             else if (File.Exists(fallbackDatesFile))
             {
-                dict = JsonConvert.DeserializeObject<Dictionary<string, DateTime>>(await File.ReadAllTextAsync(fallbackDatesFile, token)) ?? new();
+                dict = ParseScriptDates(await File.ReadAllTextAsync(fallbackDatesFile, token));
             }
         }
         catch { }
@@ -299,6 +330,8 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
 
         if (newScripts > 0 || processedSinceSave > 0)
         {
+            _cachedDates = dict;
+
             try
             {
                 string dir = Path.GetDirectoryName(datesFile)!;
@@ -324,13 +357,32 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
 
     public async Task DownloadScriptAsync(ScriptInfo info, CancellationToken token = default)
     {
+        string scriptsRoot = Path.GetFullPath(ClientFileSources.SkuaScriptsDIR) + Path.DirectorySeparatorChar;
+        if (!info.LocalFile.StartsWith(scriptsRoot, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Refusing to download '{info.FilePath}': it resolves outside the scripts folder.");
+        if (!Uri.TryCreate(info.DownloadUrl, UriKind.Absolute, out Uri? downloadUri)
+            || downloadUri.Scheme != Uri.UriSchemeHttps
+            || !downloadUri.Host.Equals("raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Refusing to download '{info.FilePath}': its URL is not on raw.githubusercontent.com.");
+
         string? localDir = Path.GetDirectoryName(info.LocalFile);
         if (!string.IsNullOrEmpty(localDir) && !Directory.Exists(localDir))
             Directory.CreateDirectory(localDir);
 
         using HttpResponseMessage response = await ValidatedHttpExtensions.GetAsync(HttpClients.GitHubRaw, info.DownloadUrl, token);
         byte[] scriptBytes = await response.Content.ReadAsByteArrayAsync(token);
-        await File.WriteAllBytesAsync(info.LocalFile, scriptBytes, token);
+
+        // Write beside the target and move it in, so a script being started never reads a half-written file.
+        string temporaryFile = $"{info.LocalFile}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await File.WriteAllBytesAsync(temporaryFile, scriptBytes, token);
+            File.Move(temporaryFile, info.LocalFile, true);
+        }
+        finally
+        {
+            try { File.Delete(temporaryFile); } catch { }
+        }
 
         info.CachedDownloaded = true;
         info.CachedLocalSize = scriptBytes.Length;
@@ -403,17 +455,12 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
     {
         try
         {
-            long localSize = 0;
-            if (File.Exists(ClientFileSources.SkuaAdvancedSkillsFile))
-            {
-                FileInfo fileInfo = new(ClientFileSources.SkuaAdvancedSkillsFile);
-                localSize = fileInfo.Length;
-            }
+            string remoteContent = await ValidatedHttpExtensions.GetStringAsync(HttpClients.GitHubRaw, _skillsSetsRawUrl);
+            if (!File.Exists(ClientFileSources.SkuaAdvancedSkillsFile))
+                return remoteContent.Length;
 
-            string content = await ValidatedHttpExtensions.GetStringAsync(HttpClients.GitHubRaw, _skillsSetsRawUrl);
-            long remoteSize = content.Length;
-
-            return remoteSize != localSize ? remoteSize : 0;
+            string localContent = await File.ReadAllTextAsync(ClientFileSources.SkuaAdvancedSkillsFile).ConfigureAwait(false);
+            return string.Equals(localContent, remoteContent, StringComparison.Ordinal) ? 0 : remoteContent.Length;
         }
         catch
         {
@@ -426,7 +473,21 @@ public partial class GetScriptsService : ObservableObject, IGetScriptsService
         try
         {
             string content = await ValidatedHttpExtensions.GetStringAsync(HttpClients.GitHubRaw, _skillsSetsRawUrl);
-            await File.WriteAllTextAsync(ClientFileSources.SkuaAdvancedSkillsFile, content);
+            string? directory = Path.GetDirectoryName(ClientFileSources.SkuaAdvancedSkillsFile);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+
+            string destination = ClientFileSources.SkuaAdvancedSkillsFile;
+            if (File.Exists(destination))
+            {
+                string existingContent = await File.ReadAllTextAsync(destination).ConfigureAwait(false);
+                if (string.Equals(existingContent, content, StringComparison.Ordinal))
+                    return true;
+            }
+
+            string temporaryFile = destination + ".tmp";
+            await File.WriteAllTextAsync(temporaryFile, content).ConfigureAwait(false);
+            File.Move(temporaryFile, destination, true);
             return true;
         }
         catch

@@ -159,6 +159,14 @@ public class SharedSettings
     [JsonPropertyName("DefaultThemes")]
     public StringCollection DefaultThemes { get; set; } = new();
 
+    /// <summary>Draw the app's windows with the processor instead of the graphics card (read at startup): ~85 MB less per client. Off by default.</summary>
+    [JsonPropertyName("DrawWindowsWithProcessor")]
+    public bool DrawWindowsWithProcessor { get; set; } = false;
+
+    /// <summary>Launch clients as 32-bit when the 32-bit .NET and Flash are installed: less memory per client. Off by default (64-bit).</summary>
+    [JsonPropertyName("ClientsAs32Bit")]
+    public bool ClientsAs32Bit { get; set; } = false;
+
     [JsonPropertyName("CurrentTheme")]
     public string CurrentTheme { get; set; } = "Skua,Dark,#FF607D8B,#FF607D8B,#FF000000,#FF000000,true,4.5,Medium,All";
 
@@ -171,11 +179,17 @@ public class SharedSettings
     [JsonPropertyName("UserCustomScriptsList")]
     public StringCollection UserCustomScriptsList { get; set; } = new();
 
+    [JsonPropertyName("UserPinnedScripts")]
+    public StringCollection UserPinnedScripts { get; set; } = new();
+
     [JsonPropertyName("ApplicationVersion")]
     public string ApplicationVersion { get; set; } = ClientFileSources.AssemblyVersion;
 
     [JsonPropertyName("CustomBackgroundPath")]
     public string? CustomBackgroundPath { get; set; } = null;
+
+    [JsonPropertyName("TitleBarArtworkPath")]
+    public string? TitleBarArtworkPath { get; set; } = null;
 
     [JsonPropertyName("UpgradeRequired")]
     public bool UpgradeRequired { get; set; } = true;
@@ -213,19 +227,52 @@ public class SharedSettings
 
         if (string.IsNullOrEmpty(ApplicationVersion))
             ApplicationVersion = ClientFileSources.AssemblyVersion;
+
+        UserPinnedScripts ??= new();
     }
 }
 
 public class ClientSettings
 {
+    [JsonPropertyName("ServerLatencyThresholdMs")]
+    public int ServerLatencyThresholdMs { get; set; } = 200;
+
+    [JsonPropertyName("ServerLatencyNearThresholdPercent")]
+    public int ServerLatencyNearThresholdPercent { get; set; } = 75;
+
+
     [JsonPropertyName("AnimationFrameRate")]
     public int AnimationFrameRate { get; set; } = 60;
 
     [JsonPropertyName("ReloginTryDelay")]
     public int ReloginTryDelay { get; set; } = 800;
 
+    [JsonPropertyName("ReloginWatchdog")]
+    public bool ReloginWatchdog { get; set; } = true;
+
     [JsonPropertyName("ShowUsernameInTitle")]
     public bool ShowUsernameInTitle { get; set; } = true;
+
+    [JsonPropertyName("AutoJumpOnPositionChange")]
+    public bool AutoJumpOnPositionChange { get; set; } = false;
+
+    [JsonPropertyName("GrandpaMode")]
+    public bool GrandpaMode { get; set; } = false;
+
+    [JsonPropertyName("StatsAdvancedMode")]
+    public bool StatsAdvancedMode { get; set; } = false;
+
+    [JsonPropertyName("StatsRateUnit")]
+    public string StatsRateUnit { get; set; } = "/hr";
+
+    [JsonPropertyName("StatsRateHistory")]
+    public List<StatsRateSnapshot> StatsRateHistory { get; set; } = new();
+
+    [JsonPropertyName("InventoryGoals")]
+    public Dictionary<int, int> InventoryGoals { get; set; } = new();
+
+    [JsonPropertyName("JunkSkipSellWarning")]
+    public bool JunkSkipSellWarning { get; set; } = false;
 
     [JsonPropertyName("UserCustomScriptsFolder")]
     public string UserCustomScriptsFolder { get; set; } = string.Empty;
@@ -233,8 +280,24 @@ public class ClientSettings
     [JsonPropertyName("UserCustomScriptsList")]
     public StringCollection UserCustomScriptsList { get; set; } = new();
 
+    [JsonPropertyName("UserPinnedScripts")]
+    public StringCollection UserPinnedScripts { get; set; } = new();
+
     [JsonPropertyName("DiscordWebhookUrl")]
     public string DiscordWebhookUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("NexusWebhookUrl")]
+    public string NexusWebhookUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("RemoteControlServerEnabled")]
+    // The server answers on every network interface without a login, so on macOS it stays off until the user turns it on.
+    public bool RemoteControlServerEnabled { get; set; } = OperatingSystem.IsWindows();
+
+    [JsonPropertyName("RemoteControlPort")]
+    public int RemoteControlPort { get; set; } = 8088;
+
+    [JsonPropertyName("RemoteControlAuthToken")]
+    public string RemoteControlAuthToken { get; set; } = string.Empty;
 
     [JsonPropertyName("WebhookNotifyStarted")]
     public bool WebhookNotifyStarted { get; set; } = true;
@@ -254,8 +317,11 @@ public class ClientSettings
     [JsonPropertyName("WebhookNotifyItemDropsList")]
     public string WebhookNotifyItemDropsList { get; set; } = "Unidentified 34, Void Aura";
 
+    [JsonPropertyName("WebhookNotifyHealthPing")]
+    public bool WebhookNotifyHealthPing { get; set; } = false;
+
     [JsonPropertyName("WebhookPingInterval")]
-    public int WebhookPingInterval { get; set; } = 0;
+    public int WebhookPingInterval { get; set; } = 10;
 
     [JsonPropertyName("CheckAdvanceSkillSetsUpdates")]
     public bool CheckAdvanceSkillSetsUpdates { get; set; } = true;
@@ -302,6 +368,12 @@ public class ClientSettings
     public void InitializeDefaults()
     {
         UserOptions ??= new();
+        UserPinnedScripts ??= new();
+        StatsRateUnit = string.IsNullOrWhiteSpace(StatsRateUnit) ? "/hr" : StatsRateUnit;
+        StatsRateHistory ??= new();
+        InventoryGoals ??= new();
+        if (RemoteControlPort <= 0)
+            RemoteControlPort = 8088;
 
         if (FastTravels == null || FastTravels.Count == 0)
         {
@@ -369,6 +441,9 @@ public class ManagerSettings
     [JsonPropertyName("UserCustomScriptsList")]
     public StringCollection UserCustomScriptsList { get; set; } = new();
 
+    [JsonPropertyName("UserPinnedScripts")]
+    public StringCollection UserPinnedScripts { get; set; } = new();
+
     [JsonPropertyName("ManagedAccounts")]
     [JsonConverter(typeof(AccountDataDictionaryJsonConverter))]
     public Dictionary<string, AccountData> ManagedAccounts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -385,6 +460,16 @@ public class ManagerSettings
     [JsonPropertyName("AutoStartScript")]
     public bool AutoStartScript { get; set; } = false;
 
+    /// <summary>Options profile of the auto-start script: "default" (the script's own options) or a profile's storage.</summary>
+    [JsonPropertyName("AutoStartScriptProfile")]
+    public string AutoStartScriptProfile { get; set; } = "default";
+
+    [JsonPropertyName("SchedulerAutoStart")]
+    public bool SchedulerAutoStart { get; set; } = true;
+
+    [JsonPropertyName("SchedulerUse24HourTime")]
+    public bool SchedulerUse24HourTime { get; set; } = false;
+
     [JsonExtensionData]
     public Dictionary<string, object>? ExtensionData { get; set; }
 
@@ -397,6 +482,7 @@ public class ManagerSettings
         }
 
         ManagedAccounts ??= new(StringComparer.OrdinalIgnoreCase);
+        UserPinnedScripts ??= new();
     }
 }
 

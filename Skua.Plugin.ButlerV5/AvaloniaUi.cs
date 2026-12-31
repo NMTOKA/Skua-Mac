@@ -29,7 +29,7 @@ internal static class AvaloniaUi
         window.Background = Background;
         window.Classes.Add("skua");
         // Use VibeSkua's own title bar instead of the OS one, like the client's other windows.
-        window.SystemDecorations = SystemDecorations.BorderOnly;
+        window.WindowDecorations = WindowDecorations.BorderOnly;
         window.ExtendClientAreaToDecorationsHint = true;
         window.ExtendClientAreaTitleBarHeightHint = 32;
     }

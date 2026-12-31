@@ -15,7 +15,7 @@ public interface IScriptHandlers
     /// <summary>
     /// Currently registered handlers. Prefer reading this list directly; do not copy it every timer tick.
     /// </summary>
-    IReadOnlyList<IHandler> CurrentHandlers { get; }
+    IEnumerable<IHandler> CurrentHandlers { get; }
 
     /// <summary>
     /// Register an <paramref name="function"/> to be executed every time the specified number of <paramref name="ticks"/> has passed. A tick is 20ms.

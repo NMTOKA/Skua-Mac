@@ -8,6 +8,7 @@ using Skua.Core.Messaging;
 using Skua.Core.Models;
 using Skua.Core.Models.Items;
 using Skua.Core.Models.Quests;
+using Skua.Core.Services;
 using Skua.Core.Utils;
 
 namespace Skua.Core.Scripts;
@@ -71,8 +72,39 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
 
     public int RegisterCompleteInterval { get; set; } = 2000;
 
-    [ObjectBinding("world.questTree", Default = "new()")]
-    private Dictionary<int, Quest> _quests = new();
+    private readonly FlashListReader _questsReader = new("world.questTree", "quests");
+
+    // Parsed again on every read: scripts get quests they can change without changing the next read.
+    public Dictionary<int, Quest> Quests
+    {
+        get
+        {
+            try
+            {
+                string? json = _questsReader.ReadJson(Flash);
+                if (string.IsNullOrWhiteSpace(json) || json is "null" or "undefined")
+                    return new();
+                try
+                {
+                    return JsonConvert.DeserializeObject<Dictionary<int, Quest>>(json) ?? new();
+                }
+                catch
+                {
+                    _questsReader.Forget(json); // so the next read gets the full tree again, not "=" and the same text
+                    throw;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // As before (the binding's default): an unreadable quest tree reads as no quests.
+                return new();
+            }
+        }
+    }
 
     private List<Quest>? _cachedTree;
     private int _lastTreeUpdate;
@@ -110,8 +142,23 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
     private Dictionary<int, int> _questCompleteCooldowns = new();
     private Dictionary<int, int> _questAcceptCooldowns = new();
     private readonly object _registeredLock = new();
-    public IEnumerable<int> Registered => _registered.Items;
-    public IReadOnlyDictionary<int, int> RegisteredRewards => _registeredRewards;
+    public IEnumerable<int> Registered
+    {
+        get
+        {
+            lock (_registeredLock)
+                return _registered.Items.ToArray();
+        }
+    }
+
+    public IReadOnlyDictionary<int, int> RegisteredRewards
+    {
+        get
+        {
+            lock (_registeredLock)
+                return new Dictionary<int, int>(_registeredRewards);
+        }
+    }
 
     public void Load(params int[] ids)
     {
@@ -419,23 +466,30 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
 
     public void UnregisterQuests(params int[] ids)
     {
-        _registered.Remove(ids.Contains);
-        foreach (int id in ids)
+        lock (_registeredLock)
         {
-            _registeredRewards.Remove(id);
-            _questCompleteCooldowns.Remove(id);
-            _questAcceptCooldowns.Remove(id);
+            _registered.Remove(ids.Contains);
+            foreach (int id in ids)
+            {
+                _registeredRewards.Remove(id);
+                _questCompleteCooldowns.Remove(id);
+                _questAcceptCooldowns.Remove(id);
+            }
         }
+
         OnPropertyChanged(nameof(Registered));
         WeakReferenceMessenger.Default.Send(new PropertyChangedMessage<IEnumerable<int>>(this, nameof(Registered), Registered, Registered));
     }
 
     public void UnregisterAllQuests()
     {
-        _registered.Clear();
-        _registeredRewards.Clear();
-        _questCompleteCooldowns.Clear();
-        _questAcceptCooldowns.Clear();
+        lock (_registeredLock)
+        {
+            _registered.Clear();
+            _registeredRewards.Clear();
+            _questCompleteCooldowns.Clear();
+            _questAcceptCooldowns.Clear();
+        }
         OnPropertyChanged(nameof(Registered));
         WeakReferenceMessenger.Default.Send(new PropertyChangedMessage<IEnumerable<int>>(this, nameof(Registered), Registered, Registered));
 
@@ -454,10 +508,30 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
     private async Task _Poll(CancellationToken token)
     {
         _lastComplete = Environment.TickCount;
+
         while (!token.IsCancellationRequested)
         {
-            if (Player.Playing)
-                await _CompleteQuest(_registered.Items, token).ConfigureAwait(false);
+            try
+            {
+                if (Player.Playing)
+                {
+                    int[] registered;
+                    lock (_registeredLock)
+                        registered = _registered.Items.ToArray();
+
+                    if (registered.Length > 0)
+                        await _CompleteQuest(registered, token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.WriteLine($"Quest processing iteration failed; it will retry: {ex}");
+            }
+
             await Task.Delay(RegisterCompleteInterval, token);
         }
     }
@@ -499,25 +573,32 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
         foreach (int quest in registered)
         {
             // Check cooldown - don't try to complete if we just tried within the last 3 seconds
-            if (_questCompleteCooldowns.TryGetValue(quest, out int lastAttempt))
+            lock (_registeredLock)
             {
-                if (currentTick - lastAttempt < 3000)
+                if (_questCompleteCooldowns.TryGetValue(quest, out int lastAttempt) &&
+                    currentTick - lastAttempt < 3000)
+                {
                     continue;
+                }
             }
 
             // Ensure quest is accepted
             if (!IsInProgress(quest))
             {
                 // Check accept cooldown
-                if (_questAcceptCooldowns.TryGetValue(quest, out int lastAccept))
+                lock (_registeredLock)
                 {
-                    if (currentTick - lastAccept < 2000)
+                    if (_questAcceptCooldowns.TryGetValue(quest, out int lastAccept) &&
+                        currentTick - lastAccept < 2000)
+                    {
                         continue;
+                    }
                 }
 
                 Wait.ForActionCooldown(GameActions.AcceptQuest);
                 Accept(quest);
-                _questAcceptCooldowns[quest] = Environment.TickCount;
+                lock (_registeredLock)
+                    _questAcceptCooldowns[quest] = Environment.TickCount;
 
                 // Invalidate cache to force fresh read
                 _cachedTree = null;
@@ -538,7 +619,9 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
             int turnIns = questData.Once || !string.IsNullOrEmpty(questData.Field) ? 1 :
                 Flash.CallGameFunction<int>("world.maximumQuestTurnIns", quest);
 
-            int rewardId = _registeredRewards.TryGetValue(quest, out int reward) ? reward : -1;
+            int rewardId;
+            lock (_registeredLock)
+                rewardId = _registeredRewards.TryGetValue(quest, out int reward) ? reward : -1;
 
             Wait.ForActionCooldown(GameActions.TryQuestComplete);
 
@@ -548,7 +631,8 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
 
             Send.Packet($"%xt%zm%tryQuestComplete%{Map.RoomID}%{quest}%{rewardId}%false%{turnIns}%wvz%");
 
-            _questCompleteCooldowns[quest] = Environment.TickCount;
+            lock (_registeredLock)
+                _questCompleteCooldowns[quest] = Environment.TickCount;
 
             // Invalidate cache to force fresh read
             _cachedTree = null;
@@ -562,7 +646,8 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
             {
                 Wait.ForActionCooldown(GameActions.AcceptQuest);
                 Accept(quest);
-                _questAcceptCooldowns[quest] = Environment.TickCount;
+                lock (_registeredLock)
+                    _questAcceptCooldowns[quest] = Environment.TickCount;
 
                 // Invalidate cache to force fresh read
                 _cachedTree = null;
@@ -589,12 +674,7 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
             if (_cacheLoaded)
                 return;
 
-            string skuaQuestFile = File.ReadAllText(ClientFileSources.SkuaQuestsFile);
-            List<QuestData>? questList = JsonConvert.DeserializeObject<List<QuestData>>(skuaQuestFile);
-            if (questList != null)
-            {
-                CachedDictionary = questList.ToDictionary(x => x.ID, x => x);
-            }
+            CachedDictionary = QuestDataFile.Load(ClientFileSources.SkuaQuestsFile).ToDictionary(x => x.ID, x => x);
             _cacheLoaded = true;
         }
     }

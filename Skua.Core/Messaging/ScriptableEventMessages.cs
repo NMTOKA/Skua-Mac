@@ -5,6 +5,7 @@ using Skua.Core.Models.Shops;
 namespace Skua.Core.Messaging;
 
 public sealed record LogoutMessage();
+public sealed record PlayerDisconnectedMessage();
 public sealed record LogoutRequestedMessage();
 public sealed record LoginMessage(string Username);
 public sealed record PlayerDeathMessage();
@@ -22,6 +23,11 @@ public sealed record CounterAttackMessage(bool Faded);
 public sealed record ItemAddedToBankMessage(ItemBase Item, int QuantityNow);
 public sealed record RunToAreaMessage(string Zone);
 public sealed record ItemDroppedMessage(ItemBase Item, bool AddedToInv = false, int QuantityNow = 0);
+public sealed record DropPickupResultMessage(int ItemID, bool Success)
+{
+    /// <summary>How many were picked up; 0 when not known.</summary>
+    public int Quantity { get; init; }
+}
 public sealed record ShopLoadedMessage(ShopInfo Info);
 public sealed record BankLoadedMessage();
 public sealed record ItemBoughtMessage(int CharItemID);
@@ -30,6 +36,7 @@ public sealed record ScriptStartedMessage();
 public sealed record ScriptErrorMessage(Exception Exception);
 public sealed record ScriptStoppingMessage();
 public sealed record ScriptStoppedMessage();
+public sealed record PlaylistFinishedMessage();
 
 public sealed class ScriptStoppingRequestMessage : AsyncRequestMessage<bool?>
 {

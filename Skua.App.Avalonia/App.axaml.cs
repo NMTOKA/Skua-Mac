@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -31,6 +32,9 @@ namespace Skua.App.Avalonia;
 public partial class App : Application
 {
     private static int _exceptionDialogShown;
+    private int _parentHostProcessId;
+    private DispatcherTimer? _hostThemeSyncTimer;
+    private AvaloniaThemeService? _pendingHostThemeSync;
 
     public override void Initialize()
     {
@@ -38,6 +42,8 @@ public partial class App : Application
 #if !IS_WINDOWS
         MacInstances.AddAppMenu(this);
 #endif
+        // The client's monocle is platinum; the Manager keeps the shared gold default.
+        Skua.Shared.Avalonia.Controls.Shell.WindowTitleBar.SetDefaultIcon("avares://Skua.Shared.Avalonia/Assets/SkuaClientShellImage.png");
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetParent", SetLastError = true)]
@@ -71,11 +77,15 @@ public partial class App : Application
         public int Bottom;
     }
 
-    public static System.Threading.Mutex AppMutex;
+    public static System.Threading.Mutex? AppMutex;
+    public static string? HostInstanceId { get; private set; }
+    public static string HostPipeName { get; private set; } = "VibeSkuaTabHostPipe";
+    public static string HostMutexName { get; private set; } = "VibeSkuaTabHostMutex";
 
     public override void OnFrameworkInitializationCompleted()
     {
         RegisterGlobalExceptionHandlers();
+        Skua.Shared.Avalonia.Services.PointerCaptureReset.Track();
 
         ServiceCollection services = new();
         services.AddCommonServices();
@@ -97,6 +107,7 @@ public partial class App : Application
         Skua.App.Avalonia.AppStartup.Services.AddSkuaMainAppViewModels(services);
 
         Ioc.Default.ConfigureServices(services.BuildServiceProvider());
+        GrandpaModeState.Set(Ioc.Default.GetRequiredService<Skua.Core.Interfaces.ISettingsService>().Get<bool>("GrandpaMode"));
 
         Task.Run(() =>
         {
@@ -135,6 +146,31 @@ public partial class App : Application
             }
         }
 
+        for (int i = 1; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], "--host-instance", StringComparison.OrdinalIgnoreCase)) { HostInstanceId = args[i + 1]; break; }
+        }
+        if (!string.IsNullOrWhiteSpace(HostInstanceId))
+        {
+            string safeInstanceId = new string(System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Where(HostInstanceId, char.IsLetterOrDigit)));
+            if (!string.IsNullOrWhiteSpace(safeInstanceId))
+            {
+                HostInstanceId = safeInstanceId;
+                HostPipeName = $"VibeSkuaTabHostPipe-{safeInstanceId}";
+                HostMutexName = $"VibeSkuaTabHostMutex-{safeInstanceId}";
+            }
+            else HostInstanceId = null;
+        }
+        if (hasEmbedFlag)
+            Environment.SetEnvironmentVariable("VIBESKUA_EMBED", "1");
+
+        _parentHostProcessId = hasEmbedFlag ? hostPid : 0;
+        Skua.Core.AppStartup.HotKeys.ParentHostProcessId = _parentHostProcessId;
+        if (_parentHostProcessId > 0)
+            Skua.Shared.Avalonia.Controls.Shell.WindowTitleBar.ArtworkPathChanged += OnTitleBarArtworkPathChanged;
+        if (_parentHostProcessId > 0 && themeService is AvaloniaThemeService initialTheme)
+            QueueHostThemeSync(initialTheme);
+
         if (!hasEmbedFlag)
         {
             // Off Windows there is no tab host process: each instance is a standalone client.
@@ -145,8 +181,6 @@ public partial class App : Application
                 clientFiles.CreateDirectories();
                 clientFiles.CreateFiles();
             });
-
-            SetupTrayIcon();
         }
         else
         {
@@ -181,11 +215,13 @@ public partial class App : Application
                     Width = 800,
                     Height = 600,
                     Position = new global::Avalonia.PixelPoint(-32000, -32000),
-                    SystemDecorations = global::Avalonia.Controls.SystemDecorations.None,
+                    WindowDecorations = global::Avalonia.Controls.WindowDecorations.None,
                     ShowInTaskbar = false
                 };
                 desktop.MainWindow = mainChild;
                 mainChild.HideTitleBar();
+                mainChild.Closing += (_, e) => LogEmbeddedLifecycle("MainWindow.Closing", Environment.StackTrace);
+                mainChild.Closed += (_, _) => LogEmbeddedLifecycle("MainWindow.Closed");
 
                 mainChild.Opened += (s, ev) => 
                 {
@@ -244,10 +280,17 @@ public partial class App : Application
             }
             else
             {
-                string[] clientArgs = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Skip(args, 1));
+                string[] rawClientArgs = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Skip(args, 1));
+                System.Collections.Generic.List<string> filteredArgs = new();
+                for (int i = 0; i < rawClientArgs.Length; i++)
+                {
+                    if (string.Equals(rawClientArgs[i], "--host-instance", StringComparison.OrdinalIgnoreCase)) { i++; continue; }
+                    filteredArgs.Add(rawClientArgs[i]);
+                }
+                string[] clientArgs = filteredArgs.ToArray();
                 string payload = System.Text.Json.JsonSerializer.Serialize(clientArgs);
                 bool createdNew;
-                AppMutex = new System.Threading.Mutex(true, "VibeSkuaTabHostMutex", out createdNew);
+                AppMutex = new System.Threading.Mutex(true, HostMutexName, out createdNew);
 
                 if (!createdNew)
                 {
@@ -256,7 +299,7 @@ public partial class App : Application
                     {
                         try
                         {
-                            using System.IO.Pipes.NamedPipeClientStream pipeClient = new(".", "VibeSkuaTabHostPipe", System.IO.Pipes.PipeDirection.Out, System.IO.Pipes.PipeOptions.None);
+                            using System.IO.Pipes.NamedPipeClientStream pipeClient = new(".", HostPipeName, System.IO.Pipes.PipeDirection.Out, System.IO.Pipes.PipeOptions.None);
                             pipeClient.Connect(1000);
                             using System.IO.StreamWriter sw = new(pipeClient);
                             sw.WriteLine(payload);
@@ -281,16 +324,28 @@ public partial class App : Application
                     try
                     {
                         AppMutex?.Dispose();
-                        AppMutex = new System.Threading.Mutex(true, "VibeSkuaTabHostMutex");
+                        AppMutex = new System.Threading.Mutex(true, HostMutexName);
                     }
                     catch { }
                 }
 
-                // Master instance
+                // Master instance. The tray icon is created only here: an instance that forwards to an
+                // existing host exits through Environment.Exit, which never removes it (ghost icon).
+                SetupTrayIcon();
                 Views.TabbedHostWindow masterWindow = new(clientArgs) { WindowStartupLocation = global::Avalonia.Controls.WindowStartupLocation.CenterScreen };
                 desktop.MainWindow = masterWindow;
+                if (themeService is AvaloniaThemeService activeTheme)
+                    ThemeResourceApplicator.ApplyTitleBarTheme(masterWindow, activeTheme.IsDarkTheme,
+                        activeTheme.UseAccentOnMainTitleBar ? activeTheme.PrimaryColor : (Color?)null,
+                        activeTheme.UseAccentOnMainTitleBar ? activeTheme.PrimaryForegroundColor : (Color?)null);
+                else
+                    ThemeResourceApplicator.ApplyTitleBarTheme(masterWindow, themeService.IsDarkTheme);
             }
-            desktop.Exit += OnDesktopExit;
+            desktop.Exit += (sender, e) =>
+            {
+                LogEmbeddedLifecycle($"Desktop.Exit (ExitCode={e.ApplicationExitCode})");
+                OnDesktopExit(sender, e);
+            };
         }
 
         Task.Run(() => TryInitializeStartupServices());
@@ -373,7 +428,7 @@ public partial class App : Application
         }
     }
 
-    private static void TryInitializeStartupServices()
+    private static async Task TryInitializeStartupServices()
     {
         try
         {
@@ -400,6 +455,60 @@ public partial class App : Application
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Startup hotkey init failed: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        try
+        {
+            Ioc.Default.GetService<IRemoteControlService>()?.Start();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Startup remote control init failed: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        try
+        {
+            IGetScriptsService? getScripts = Ioc.Default.GetService<IGetScriptsService>();
+            if (getScripts is null)
+                return;
+
+            await getScripts.GetScriptsAsync(null, default);
+
+            // Each tab runs as an --embed child process; only the host downloads, so the prompt shows once.
+            if (!Skua.Core.AppStartup.HotKeys.IsHostProcess)
+                return;
+
+            ISettingsService settings = Ioc.Default.GetRequiredService<ISettingsService>();
+            IDialogService dialogService = Ioc.Default.GetRequiredService<IDialogService>();
+            if (settings.Get<bool>("CheckBotScriptsUpdates") && (getScripts.Missing > 0 || getScripts.Outdated > 0)
+                && (settings.Get<bool>("AutoUpdateBotScripts")
+                    || dialogService.ShowMessageBox("Would you like to update your scripts?", "Script Update", true) == true))
+            {
+                await Skua.Core.Services.ScriptStartupUpdater.DownloadMissingAndOutdatedAsync(getScripts, dialogService, reportSuccess: true);
+            }
+        }
+        catch { }
+    }
+
+    private static void LogEmbeddedLifecycle(string eventName, string? details = null)
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("VIBESKUA_EMBED")))
+            return;
+
+        try
+        {
+            string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "VibeSkuaTabs");
+            System.IO.Directory.CreateDirectory(directory);
+            string entry = $"{DateTimeOffset.UtcNow:O} | PID={Environment.ProcessId} | {eventName}";
+            if (!string.IsNullOrWhiteSpace(details))
+                entry += Environment.NewLine + details;
+            System.IO.File.AppendAllText(
+                System.IO.Path.Combine(directory, $"{Environment.ProcessId}.lifecycle.log"),
+                entry + Environment.NewLine);
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"Embedded lifecycle logging failed: {exception}");
         }
     }
 
@@ -429,6 +538,7 @@ public partial class App : Application
                 {
                     try { await Ioc.Default.GetRequiredService<IDiagnosticsService>().DisposeAsync(); } catch { }
                     try { Ioc.Default.GetRequiredService<ICaptureProxy>().Stop(); } catch { }
+                    try { Ioc.Default.GetService<IRemoteControlService>()?.Stop(); } catch { }
                     try
                     {
                         await ((IAsyncDisposable)Ioc.Default.GetRequiredService<IScriptBoost>()).DisposeAsync();
@@ -471,9 +581,10 @@ public partial class App : Application
         if (RequestedThemeVariant != targetVariant)
             RequestedThemeVariant = targetVariant;
 
-        ThemeResourceApplicator.ApplyTitleBarTheme(this, themeService.IsDarkTheme);
         if (themeService is AvaloniaThemeService ats)
         {
+            // Keep accents on secondary windows; the checkbox only controls the main tab host caption.
+            ThemeResourceApplicator.ApplyTitleBarTheme(this, themeService.IsDarkTheme, ats.PrimaryColor, ats.PrimaryForegroundColor);
             ThemeResourceApplicator.ApplyAccentBrushes(
                 this,
                 ats.PrimaryColor,
@@ -481,6 +592,13 @@ public partial class App : Application
                 ats.SecondaryColor,
                 ats.SecondaryForegroundColor,
                 isDarkTheme: themeService.IsDarkTheme);
+            if (!ats.UseAccentOnMainTitleBar &&
+                ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop &&
+                desktop.MainWindow is Views.TabbedHostWindow hostWindow)
+            {
+                ThemeResourceApplicator.ApplyTitleBarTheme(hostWindow, ats.IsDarkTheme);
+            }
+            QueueHostThemeSync(ats);
         }
         else
         {
@@ -501,6 +619,9 @@ public partial class App : Application
 
         if (themeService is AvaloniaThemeService ats)
         {
+            // Scheme edits can change the primary palette without changing the base theme.
+            // Keep accents on secondary windows and control only the main host caption with the checkbox.
+            ThemeResourceApplicator.ApplyTitleBarTheme(this, isDark, ats.PrimaryColor, ats.PrimaryForegroundColor);
             ThemeResourceApplicator.ApplyAccentBrushes(
                 this,
                 ats.PrimaryColor,
@@ -508,6 +629,13 @@ public partial class App : Application
                 ats.SecondaryColor,
                 ats.SecondaryForegroundColor,
                 isDarkTheme: isDark);
+            if (!ats.UseAccentOnMainTitleBar &&
+                ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop &&
+                desktop.MainWindow is Views.TabbedHostWindow hostWindow)
+            {
+                ThemeResourceApplicator.ApplyTitleBarTheme(hostWindow, isDark);
+            }
+            QueueHostThemeSync(ats);
             return;
         }
 
@@ -524,9 +652,9 @@ public partial class App : Application
     {
         bool isDark = themeService.IsDarkTheme;
         RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
-        ThemeResourceApplicator.ApplyTitleBarTheme(this, isDark);
         if (themeService is AvaloniaThemeService ats)
         {
+            ThemeResourceApplicator.ApplyTitleBarTheme(this, isDark, ats.PrimaryColor, ats.PrimaryForegroundColor);
             ThemeResourceApplicator.ApplyAccentBrushes(
                 this,
                 ats.PrimaryColor,
@@ -539,6 +667,120 @@ public partial class App : Application
 
         string? accentHex = themeService.SelectedColor?.ToString();
         ThemeResourceApplicator.ApplyAccentBrushes(this, accentHex, isDarkTheme: isDark);
+    }
+
+    /// <summary>
+    /// Sends the selected title-bar artwork path to the separate main tab-host process.
+    /// The image is updated independently of palette changes so other clients cannot overwrite it
+    /// with an older in-memory settings value.
+    /// </summary>
+    private void OnTitleBarArtworkPathChanged(string? path)
+    {
+        if (_parentHostProcessId <= 0 || !OperatingSystem.IsWindows())
+            return;
+
+        string encodedPath = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(path ?? string.Empty));
+        _ = Task.Run(() =>
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    using System.IO.Pipes.NamedPipeClientStream pipe = new(".", HostPipeName, System.IO.Pipes.PipeDirection.Out);
+                    pipe.Connect(500);
+                    using System.IO.StreamWriter writer = new(pipe);
+                    writer.WriteLine("ARTWORK|" + encodedPath);
+                    writer.Flush();
+                    return;
+                }
+                catch
+                {
+                    if (attempt < 4)
+                        System.Threading.Thread.Sleep(100);
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// Debounces live palette changes and sends the latest display colors to the parent tab host.
+    /// Embedded clients run in separate processes, so their theme events cannot reach the host directly.
+    /// </summary>
+    private void QueueHostThemeSync(AvaloniaThemeService themeService)
+    {
+        if (_parentHostProcessId <= 0 || !OperatingSystem.IsWindows())
+            return;
+
+        _pendingHostThemeSync = themeService;
+        if (_hostThemeSyncTimer is null)
+        {
+            DispatcherTimer syncTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+            syncTimer.Tick += (_, _) =>
+            {
+                syncTimer.Stop();
+                AvaloniaThemeService? latestTheme = _pendingHostThemeSync;
+                _pendingHostThemeSync = null;
+                if (latestTheme is not null)
+                    SendHostThemeSnapshot(latestTheme);
+            };
+            _hostThemeSyncTimer = syncTimer;
+        }
+
+        DispatcherTimer timer = _hostThemeSyncTimer!;
+        timer.Stop();
+        timer.Start();
+    }
+
+    /// <summary>
+    /// Sends the live, already-adjusted theme through the existing local tab-host pipe.
+    /// The snapshot is display-only and is not persisted by the host process.
+    /// </summary>
+    private void SendHostThemeSnapshot(AvaloniaThemeService themeService)
+    {
+        try
+        {
+            ISettingsService settingsService = Ioc.Default.GetRequiredService<ISettingsService>();
+            ThemeItem? savedTheme = ThemeItem.FromString(settingsService.Get<string>("CurrentTheme"));
+            ThemeItem displaySnapshot = new()
+            {
+                Name = savedTheme?.Name ?? "Skua",
+                IsDarkTheme = themeService.IsDarkTheme,
+                PrimaryColor = themeService.PrimaryColor,
+                SecondaryColor = themeService.SecondaryColor,
+                PrimaryForegroundColor = themeService.PrimaryForegroundColor,
+                SecondaryForegroundColor = themeService.SecondaryForegroundColor,
+                UseColorAdjustment = false,
+                DesiredContrastRatio = themeService.DesiredContrastRatio,
+                ContrastValue = themeService.ContrastValue?.ToString() ?? "Medium",
+                ColorSelectionValue = themeService.ColorSelectionValue?.ToString() ?? "All"
+            };
+
+            string message = "THEME|" + themeService.UseAccentOnMainTitleBar.ToString() + "|" + displaySnapshot.ConvertToString();
+            _ = Task.Run(() =>
+            {
+                for (int attempt = 0; attempt < 5; attempt++)
+                {
+                    try
+                    {
+                        using System.IO.Pipes.NamedPipeClientStream pipe = new(".", HostPipeName, System.IO.Pipes.PipeDirection.Out);
+                        pipe.Connect(500);
+                        using System.IO.StreamWriter writer = new(pipe);
+                        writer.WriteLine(message);
+                        writer.Flush();
+                        return;
+                    }
+                    catch
+                    {
+                        if (attempt < 4)
+                            System.Threading.Thread.Sleep(100);
+                    }
+                }
+            });
+        }
+        catch
+        {
+            // Theme synchronization is best effort; the embedded client remains usable if the host is closing.
+        }
     }
 
     private void TrayIcon_Clicked(object? sender, EventArgs e)
@@ -555,7 +797,10 @@ public partial class App : Application
     {
         if (ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime desktop || desktop.MainWindow is null)
             return;
-        desktop.MainWindow.Hide();
+        // Minimize the owner instead of hiding it directly. The embedded game HWNDs
+        // are separate top-level windows owned by the host; Windows hides owned windows
+        // with the owner while preserving the Flash renderer for a clean restore.
+        desktop.MainWindow.WindowState = WindowState.Minimized;
     }
 
     private static TrayIcon? _trayIcon;
@@ -630,7 +875,7 @@ public partial class App : Application
     {
         try
         {
-            using var stream = AssetLoader.Open(new Uri("avares://Skua.Shared.Avalonia/Assets/SkuaIcon.ico"));
+            using var stream = AssetLoader.Open(new Uri("avares://Skua.Shared.Avalonia/Assets/SkuaClientIcon.ico"));
             var icon = new WindowIcon(stream);
 
             _trayIcon = new TrayIcon

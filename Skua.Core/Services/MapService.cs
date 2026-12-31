@@ -25,7 +25,7 @@ public partial class MapService : ObservableObject, IMapService
     public List<string> Cells => Map.Cells;
 
     [ObservableProperty]
-    private bool _UsePrivateRoom;
+    private bool _UsePrivateRoom = true;
 
     [ObservableProperty]
     private int _PrivateRoomNumber = 111111;
@@ -44,24 +44,32 @@ public partial class MapService : ObservableObject, IMapService
 
     public void Travel(object? info)
     {
-        if (!Player.Playing || info is null)
+        if (!Player.Playing || info is not IFastTravelItemViewModel vm)
             return;
-        Task.Run(() =>
-        {
-            IFastTravelItemViewModel vm = (info as IFastTravelItemViewModel)!;
-            if (vm.MapName != "tercessuinotlim")
-            {
-                Map.Join(UsePrivateRoom ? $"{vm.MapName}-{PrivateRoomNumber}" : vm.MapName, vm.Cell, vm.Pad);
-                return;
-            }
 
-            if (Map.Name == "tercessuinotlim")
+        _ = Task.Run(() =>
+        {
+            try
             {
-                Map.Jump(vm.Cell, vm.Pad);
-                return;
+                if (vm.MapName != "tercessuinotlim")
+                {
+                    Map.Join(UsePrivateRoom ? $"{vm.MapName}-{PrivateRoomNumber}" : vm.MapName, vm.Cell, vm.Pad);
+                    return;
+                }
+
+                if (Map.Name == "tercessuinotlim")
+                {
+                    Map.Jump(vm.Cell, vm.Pad);
+                    return;
+                }
+
+                Map.Jump("m22", "Left");
+                Map.Join(UsePrivateRoom ? $"tercessuinotlim-{PrivateRoomNumber}" : "tercessuinotlim", vm.Cell, vm.Pad);
             }
-            Map.Jump("m22", "Left");
-            Map.Join(UsePrivateRoom ? $"tercessuinotlim-{PrivateRoomNumber}" : "tercessuinotlim", vm.Cell, vm.Pad);
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.WriteLine($"Fast travel failed: {ex}");
+            }
         });
     }
 

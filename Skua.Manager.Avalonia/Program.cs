@@ -29,13 +29,20 @@ internal static class Program
     {
         InitializeAssemblyResolvers();
 
-        VelopackApp.Build()
-            .OnAfterInstallFastCallback(_ => AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: true))
-            .OnAfterUpdateFastCallback(_ => AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: true))
-            .OnBeforeUninstallFastCallback(_ => AppShortcutHelper.RemoveClientShortcuts())
-            .OnFirstRun(_ => AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: true))
-            .OnRestarted(_ => AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: true))
-            .Run();
+        if (OperatingSystem.IsWindows())
+        {
+            VelopackApp.Build()
+                .OnAfterInstallFastCallback(_ => AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: true))
+                .OnAfterUpdateFastCallback(_ => AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: true))
+                .OnBeforeUninstallFastCallback(_ => AppShortcutHelper.RemoveClientShortcuts())
+                .OnFirstRun(_ => AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: true))
+                .OnRestarted(_ => AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: true))
+                .Run();
+        }
+        else
+        {
+            VelopackApp.Build().Run();
+        }
 
         // Named wait handles exist only on Windows. On macOS, Skua Mac menu > Account Manager brings a running
         // Manager to the front instead of starting another.
@@ -168,6 +175,7 @@ internal static class Program
             {
                 AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: false);
             }
+            Skua.Core.Utils.MemoryUtils.KeepReleasingUnusedPages();
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
         catch (Exception ex)
@@ -182,8 +190,12 @@ internal static class Program
             .UsePlatformDetect()
             .With(new Win32PlatformOptions
             {
-                RenderingMode = new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
-                CompositionMode = new[] { Win32CompositionMode.LowLatencyDxgiSwapChain, Win32CompositionMode.WinUIComposition, Win32CompositionMode.RedirectionSurface }
+                RenderingMode = Skua.Shared.Avalonia.Utils.UiRendering.UseGpu
+                    ? [Win32RenderingMode.AngleEgl, Win32RenderingMode.Software]
+                    : [Win32RenderingMode.Software],
+                CompositionMode = Skua.Shared.Avalonia.Utils.UiRendering.UseGpu
+                    ? [Win32CompositionMode.WinUIComposition, Win32CompositionMode.RedirectionSurface]
+                    : [Win32CompositionMode.RedirectionSurface]
             });
 #if DEBUG
         builder = builder.WithDeveloperTools();

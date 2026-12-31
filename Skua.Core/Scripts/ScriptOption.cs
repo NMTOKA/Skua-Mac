@@ -29,14 +29,29 @@ public partial class ScriptOption : ObservableRecipient, IScriptOption, IOptionD
         OptionDictionary = GenerateDictionary().ToImmutableDictionary();
         StrongReferenceMessenger.Default.Register<ScriptOption, ScriptStoppedMessage, int>(this, (int)MessageChannels.ScriptStatus, ScriptStopped);
         StrongReferenceMessenger.Default.Register<ScriptOption, MapChangedMessage, int>(this, (int)MessageChannels.GameEvents, MapChanged);
+        StrongReferenceMessenger.Default.Register<ScriptOption, LoginMessage, int>(this, (int)MessageChannels.GameEvents, LoggedIn);
         StrongReferenceMessenger.Default.Register<ScriptOption, CellChangedMessage, int>(this, (int)MessageChannels.GameEvents, CellChanged);
         StrongReferenceMessenger.Default.Register<ScriptOption, PlayerDeathMessage, int>(this, (int)MessageChannels.GameEvents, PlayerDeath);
         StrongReferenceMessenger.Default.Register<ScriptOption, ExtensionPacketMessage, int>(this, (int)MessageChannels.GameEvents, ExtensionPacket);
         _isInitializing = false;
     }
 
+    // Every login runs the game's initInterface, which hides ui.mcFPS; it runs before the world joins the first map.
+    private bool _reapplyShowFPS;
+
+    private void LoggedIn(ScriptOption recipient, LoginMessage message)
+    {
+        recipient._reapplyShowFPS = recipient._showFPS;
+    }
+
     private void MapChanged(ScriptOption recipient, MapChangedMessage message)
     {
+        if (recipient._reapplyShowFPS)
+        {
+            recipient._reapplyShowFPS = false;
+            try { recipient.Flash.SetGameObject("ui.mcFPS.visible", true); } catch { }
+        }
+
         if (recipient.StreamerMode)
             recipient.HideStreamerVisuals();
     }
@@ -169,6 +184,10 @@ public partial class ScriptOption : ObservableRecipient, IScriptOption, IOptionD
     [ObservableProperty]
     private bool _safeRelogin;
 
+    // Deliberately not on IScriptOption: it is a UI setting only, scripts don't get a handle on it
+    [ObservableProperty]
+    private bool _reloginFallback;
+
     [ModuleBinding("DisableCollisions")]
     private bool _disableCollisions;
 
@@ -178,25 +197,24 @@ public partial class ScriptOption : ObservableRecipient, IScriptOption, IOptionD
     [ObservableProperty]
     private bool _headlessMode;
 
+    [ObservableProperty]
+    private bool _enableScriptWatchdog = true;
+
+    [ObservableProperty]
+    private int _scriptWatchdogTimeout = 300;
+
+    [ObservableProperty]
+    private bool _watchdogAutoRestart = true;
+
+    [ObservableProperty]
+    private bool _watchdogDiscordAlerts = true;
+
+    // Frame rate, quality and sound are limited by the client window (Skua.Core.Utils.ClientLimits), which saves the
+    // account's own settings and gives them back when headless mode ends.
     partial void OnHeadlessModeChanged(bool value)
     {
-        try
-        {
-            if (value)
-            {
-                _lazyFlash.Value.Call("setGameObject", "stage.frameRate", 2);
-                _lazyFlash.Value.Call("setGameObject", "stage.quality", "LOW");
-                _lazyFlash.Value.Call("setGameObject", "world.rootClass.mixer.soundTransform.volume", 0);
-                Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
-            }
-            else
-            {
-                _lazyFlash.Value.Call("setGameObject", "stage.frameRate", 30);
-                _lazyFlash.Value.Call("setGameObject", "stage.quality", "HIGH");
-                _lazyFlash.Value.Call("setGameObject", "world.rootClass.mixer.soundTransform.volume", 1);
-            }
-        }
-        catch { }
+        if (value)
+            Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
     }
 
     private bool _streamerMode;
@@ -379,7 +397,7 @@ public partial class ScriptOption : ObservableRecipient, IScriptOption, IOptionD
     private int _actionDelay = 800;
 
     [ObservableProperty]
-    private int _privateNumber = 0;
+    private int _privateNumber = 100000;
 
     [ObservableProperty]
     private int _joinMapTries = 3;

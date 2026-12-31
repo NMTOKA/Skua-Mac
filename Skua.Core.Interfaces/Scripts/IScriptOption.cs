@@ -230,7 +230,7 @@ public interface IScriptOption : INotifyPropertyChanged
     int WalkSpeed { get; set; }
 
     /// <summary>
-    /// Delay in milliseconds that the bot will take to perform some actions.
+    /// Room number joined when <see cref="PrivateRooms"/> is on (map-number); 0 or less joins room 100000.
     /// </summary>
     int PrivateNumber { get; set; }
 
@@ -253,6 +253,26 @@ public interface IScriptOption : INotifyPropertyChanged
     /// The priority mode for hunting.
     /// </summary>
     HuntPriorities HuntPriority { get; set; }
+
+    /// <summary>
+    /// Enables the autonomous stuck script watchdog.
+    /// </summary>
+    bool EnableScriptWatchdog { get; set; }
+
+    /// <summary>
+    /// The timeout in seconds before the stuck script watchdog triggers soft recovery actions.
+    /// </summary>
+    int ScriptWatchdogTimeout { get; set; }
+
+    /// <summary>
+    /// Whether the watchdog should restart the running script on critical (Tier 3) stalls.
+    /// </summary>
+    bool WatchdogAutoRestart { get; set; }
+
+    /// <summary>
+    /// Whether to send Discord webhook alerts when the watchdog performs recovery actions.
+    /// </summary>
+    bool WatchdogDiscordAlerts { get; set; }
 
     /// <summary>
     /// Resets the options to the user defined defaults. If no user settings are found, uses the application default values.

@@ -18,6 +18,9 @@ public partial class MainWindow
     private const int WM_SKUA_THROTTLE = 0x0400 + 452;
     private const int WM_SKUA_ACCEPT_QUEST = 0x0400 + 458;
 
+    private int _preThrottleFPS = -1;
+    private string? _preThrottleQuality = null;
+
     /// <summary>
     /// Runs the army action <paramref name="msg"/>. <paramref name="data"/> carries the action's text (script path,
     /// map, player...) when the sender passes it directly; when null it is read from the temp file the tab host writes.

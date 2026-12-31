@@ -214,7 +214,7 @@ public class Broadcaster
 
             // One call for all of it: this runs 4 times a second in every client, and each
             // separate read took its own turn on the game's UI thread.
-            JArray? game = ReadGameObjects(GamePaths);
+            JArray? game = _bot.Flash.GetGameObjects(GamePaths);
             if (game is null)
                 return false;
 
@@ -339,25 +339,6 @@ public class Broadcaster
             DebugLog.Log("Broadcaster", $"sync write exception: {ex.Message}");
             return false;
         }
-    }
-
-    // This version of the game bridge (skua.swf) has no batched getGameObjects, so read the paths one by one.
-    private JArray? ReadGameObjects(string[] paths)
-    {
-        JArray values = new();
-        foreach (string path in paths)
-        {
-            string? json = _bot.Flash.GetGameObject(path);
-            try
-            {
-                values.Add(string.IsNullOrEmpty(json) || json == "undefined" ? JValue.CreateNull() : JToken.Parse(json));
-            }
-            catch
-            {
-                values.Add(JValue.CreateNull());
-            }
-        }
-        return values;
     }
 
     private static readonly string[] GamePaths =

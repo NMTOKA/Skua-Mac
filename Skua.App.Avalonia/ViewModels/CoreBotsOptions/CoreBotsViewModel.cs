@@ -6,6 +6,7 @@ using Skua.Shared.Avalonia.ViewModels;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace Skua.App.Avalonia.ViewModels.CoreBotsOptions;
@@ -13,7 +14,7 @@ namespace Skua.App.Avalonia.ViewModels.CoreBotsOptions;
 public partial class CoreBotsViewModel : BotControlViewModelBase
 {
     public CoreBotsViewModel(List<TabItemViewModel> tabs, IScriptPlayer player, IDialogService dialogService)
-        : base("CoreBots Options")
+        : base("CoreBots Options", 800, 608)
     {
         CoreBotsTabs = tabs;
         _selectedTab = CoreBotsTabs[0];
@@ -23,7 +24,8 @@ public partial class CoreBotsViewModel : BotControlViewModelBase
 
     protected override void OnActivated()
     {
-        Load();
+        // Opening the window while logged out just shows "Not Logged In"; only the Load button explains why.
+        LoadInternal(showDialog: false);
     }
 
     protected override void OnDeactivated()
@@ -41,7 +43,12 @@ public partial class CoreBotsViewModel : BotControlViewModelBase
     private Dictionary<string, Dictionary<string, string>> _readValues = new();
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsOptionsTabSelected))]
     private TabItemViewModel _selectedTab;
+
+    // The Options tab's search sits on the tab row, shown while that tab is open
+    public CBOptionsViewModel? OptionsTab => CoreBotsTabs.Select(t => t.Content).OfType<CBOptionsViewModel>().FirstOrDefault();
+    public bool IsOptionsTabSelected => SelectedTab?.Content is CBOptionsViewModel;
 
     [ObservableProperty]
     private string _currentPlayer = string.Empty;
@@ -90,9 +97,15 @@ public partial class CoreBotsViewModel : BotControlViewModelBase
     [RelayCommand]
     private void Load()
     {
+        LoadInternal(showDialog: true);
+    }
+
+    private void LoadInternal(bool showDialog)
+    {
         if (string.IsNullOrEmpty(_player.Username))
         {
-            _dialogService.ShowMessageBox("Login first so that we can fetch your username to load the options file.", "Load");
+            if (showDialog)
+                _dialogService.ShowMessageBox("Login first so that we can fetch your username to load the options file.", "Load");
             CurrentPlayer = string.Empty;
             return;
         }
@@ -120,6 +133,36 @@ public partial class CoreBotsViewModel : BotControlViewModelBase
         SetValues(optionsDict);
 
         _readValues.Add(_player.Username, optionsDict);
+    }
+
+    // Refreshes the class and equipment lists from the logged-in character's inventory, keeping the
+    // selections already made in the window.
+    [RelayCommand]
+    private void LoadCharacter()
+    {
+        if (string.IsNullOrEmpty(_player.Username))
+        {
+            _dialogService.ShowMessageBox("Login first so that we can read your character's classes and equipment.", "Load Character");
+            return;
+        }
+
+        StringBuilder current = new();
+        foreach (TabItemViewModel tab in CoreBotsTabs)
+        {
+            if (tab.Content is IManageCBOptions cbo)
+                cbo.Save(current);
+        }
+        Dictionary<string, string> selections = ReadValues(current.ToString().Split(Environment.NewLine));
+
+        foreach (TabItemViewModel tab in CoreBotsTabs)
+        {
+            if (tab.Content is CBOClassSelectViewModel classSelect)
+                classSelect.ReloadClassesCommand.Execute(null);
+            else if (tab.Content is CBOClassEquipmentViewModel equipment)
+                equipment.RefreshInventoryCommand.Execute(null);
+        }
+
+        SetValues(selections);
     }
 
     private Dictionary<string, string> ReadValues(IEnumerable<string> lines)

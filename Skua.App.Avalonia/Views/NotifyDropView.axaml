@@ -1,183 +1,98 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
-             x:Class="Skua.App.Avalonia.Views.NotifyDropView">
+             xmlns:vms="clr-namespace:Skua.App.Avalonia.ViewModels.Runtime"
+             x:Class="Skua.App.Avalonia.Views.NotifyDropView"
+             x:DataType="vms:NotifyDropViewModel">
+  <UserControl.Styles>
+    <!-- The per-row remove button shows on hover and on selected rows -->
+    <Style Selector="ListBoxItem Button.row-remove">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover Button.row-remove, ListBoxItem:selected Button.row-remove">
+      <Setter Property="IsVisible" Value="True" />
+    </Style>
+  </UserControl.Styles>
+
   <Grid Margin="12" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
-    
-    <!-- Header Status Card -->
-    <Border Grid.Row="0"
-            Background="{DynamicResource SkuaSurfaceBrush}"
-            BorderBrush="{DynamicResource SkuaBorderBrush}"
-            BorderThickness="1"
-            CornerRadius="8"
-            Padding="12,10">
-      <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
-        <StackPanel Grid.Column="0" Spacing="2">
-          <TextBlock Text="AUDIO &amp; POPUP ALERTS"
-                     FontSize="10"
-                     FontWeight="Bold"
-                     Foreground="{DynamicResource SkuaMutedTextBrush}" />
-          <TextBlock FontSize="16"
-                     FontWeight="Bold"
-                     Foreground="{DynamicResource SkuaTextBrush}"
-                     Text="Drop Notifications" />
+    <!-- Add items to watch -->
+    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+      <TextBox Grid.Column="0"
+               PlaceholderText="Item name (separate several with |)"
+               Text="{Binding AddDropInput}"
+               ToolTip.Tip="Use the exact in-game item names">
+        <TextBox.InnerLeftContent>
+          <materialIcons:MaterialIcon Kind="BellPlusOutline" Width="16" Height="16" Margin="10,0,0,0" Foreground="{DynamicResource SkuaMutedTextBrush}" />
+        </TextBox.InnerLeftContent>
+      </TextBox>
+      <Button Grid.Column="1" Classes="skua-button skua-primary w84" Command="{Binding AddDropCommand}">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <materialIcons:MaterialIcon Kind="Plus" Width="15" Height="15" />
+          <TextBlock Text="Add" VerticalAlignment="Center" />
         </StackPanel>
+      </Button>
+    </Grid>
 
-        <Border Grid.Column="1"
-                Background="{DynamicResource SkuaSurfaceAltBrush}"
-                BorderBrush="{DynamicResource SkuaBorderBrush}"
-                BorderThickness="1"
-                CornerRadius="20"
-                Padding="10,4"
-                VerticalAlignment="Center">
-          <TextBlock Text="{Binding NotifyDropList.Count, StringFormat='Active Alerts: {0}'}"
-                     FontSize="11"
-                     FontWeight="Bold"
-                     Foreground="{DynamicResource SkuaTextBrush}" />
-        </Border>
-      </Grid>
-    </Border>
+    <!-- Watched items header -->
+    <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
+      <TextBlock Grid.Column="0" Classes="section-label" Text="WATCHING" />
+      <Border Grid.Column="1" Classes="count">
+        <TextBlock Text="{Binding NotifyDropList.Count}" />
+      </Border>
+      <Button Grid.Column="3" Classes="skua-button small skua-danger-soft w84" Content="Clear all" Command="{Binding RemoveAllDropsCommand}" />
+    </Grid>
 
-    <!-- Top Input & Sound Configuration Card -->
-    <Border Grid.Row="1"
-            Background="{DynamicResource SkuaSurfaceBrush}"
-            BorderBrush="{DynamicResource SkuaBorderBrush}"
-            BorderThickness="1"
-            CornerRadius="8"
-            Padding="12">
-      <StackPanel Spacing="10">
-        <!-- Add Drop Bar -->
-        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
-          <TextBox Grid.Column="0"
-                   Height="34"
-                   VerticalContentAlignment="Center"
-                   Watermark="Enter item names separated by | (e.g. Legion Token | Dark Crystal Shard)"
-                   Text="{Binding AddDropInput}" />
-          <Button Grid.Column="1"
-                  Classes="skua-button skua-primary"
-                  Height="34"
-                  Command="{Binding AddDropCommand}">
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <materialIcons:MaterialIcon Kind="Plus" Width="14" Height="14" />
-              <TextBlock Text="Add" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-          <Button Grid.Column="2"
-                  Classes="skua-button outline"
-                  Height="34"
-                  Content="Remove Selected"
-                  Click="RemoveSelected_Click" />
-          <Button Grid.Column="3"
-                  Classes="skua-button skua-danger"
-                  Height="34"
-                  Content="Clear All"
-                  Command="{Binding RemoveAllDropsCommand}" />
-        </Grid>
+    <!-- Watched items: Delete removes the selection, each row has its own remove button -->
+    <ListBox Grid.Row="2"
+             x:Name="NotifyDropListBox"
+             ItemsSource="{Binding NotifyDropList}"
+             SelectionMode="Multiple"
+             KeyDown="NotifyDropListBox_KeyDown"
+             Padding="4">
+      <ListBox.ItemTemplate>
+        <DataTemplate>
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" MinHeight="22">
+            <materialIcons:MaterialIcon Grid.Column="0"
+                                        Kind="BellOutline"
+                                        Width="15" Height="15"
+                                        Foreground="{DynamicResource SkuaMutedTextBrush}"
+                                        VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <Button Grid.Column="2"
+                    Classes="icon danger-icon row-remove"
+                    Width="22" Height="22"
+                    Command="{Binding $parent[ListBox].((vms:NotifyDropViewModel)DataContext).RemoveDropCommand}"
+                    CommandParameter="{Binding}"
+                    ToolTip.Tip="Stop watching this item">
+              <materialIcons:MaterialIcon Kind="Close" Width="13" Height="13" />
+            </Button>
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+      <ListBox.ContextMenu>
+        <ContextMenu>
+          <MenuItem Header="Remove Selected" Click="RemoveSelected_Click" />
+          <MenuItem Header="Clear All" Command="{Binding RemoveAllDropsCommand}" />
+        </ContextMenu>
+      </ListBox.ContextMenu>
+    </ListBox>
 
-        <!-- Sound Settings Bar -->
-        <Border Height="1" Background="{DynamicResource SkuaBorderBrush}" />
-
-        <Grid ColumnDefinitions="Auto,90,Auto,110,*,Auto" ColumnSpacing="10" VerticalAlignment="Center">
-          <TextBlock Grid.Column="0"
-                     Text="Beep Count:"
-                     FontWeight="SemiBold"
-                     FontSize="12"
-                     VerticalAlignment="Center"
-                     Foreground="{DynamicResource SkuaMutedTextBrush}" />
-          <NumericUpDown Grid.Column="1"
-                         Height="32"
-                         Minimum="1"
-                         Maximum="25"
-                         Value="{Binding SoundCount}" />
-
-          <TextBlock Grid.Column="2"
-                     Text="Delay (ms):"
-                     FontWeight="SemiBold"
-                     FontSize="12"
-                     VerticalAlignment="Center"
-                     Foreground="{DynamicResource SkuaMutedTextBrush}" />
-          <NumericUpDown Grid.Column="3"
-                         Height="32"
-                         Minimum="10"
-                         Maximum="2000"
-                         Increment="10"
-                         Value="{Binding SoundDelay}" />
-
-          <Button Grid.Column="5"
-                  Classes="skua-button"
-                  Height="32"
-                  Command="{Binding TestBeepCommand}">
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <materialIcons:MaterialIcon Kind="VolumeHigh" Width="14" Height="14" />
-              <TextBlock Text="Test Alert" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-        </Grid>
-      </StackPanel>
-    </Border>
-
-    <!-- Notification List Card -->
-    <Border Grid.Row="2"
-            Background="{DynamicResource SkuaPageBrush}"
-            BorderBrush="{DynamicResource SkuaBorderBrush}"
-            BorderThickness="1"
-            CornerRadius="8"
-            Padding="6">
-      <ListBox x:Name="NotifyDropListBox"
-               ItemsSource="{Binding NotifyDropList}"
-               SelectionMode="Multiple"
-               KeyDown="NotifyDropListBox_KeyDown"
-               Background="Transparent"
-               BorderThickness="0">
-        <ListBox.ItemTemplate>
-          <DataTemplate>
-            <Border Background="{DynamicResource SkuaSurfaceBrush}"
-                    BorderBrush="{DynamicResource SkuaBorderBrush}"
-                    BorderThickness="1"
-                    CornerRadius="6"
-                    Margin="0,0,0,4"
-                    Padding="10,8">
-              <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
-                <materialIcons:MaterialIcon Grid.Column="0"
-                                            Kind="BellOutline"
-                                            Width="16"
-                                            Height="16"
-                                            Foreground="{DynamicResource SkuaMutedTextBrush}"
-                                            Margin="0,0,8,0"
-                                            VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1"
-                           Text="{Binding}"
-                           FontWeight="Medium"
-                           FontSize="12"
-                           VerticalAlignment="Center" />
-                <Border Grid.Column="2"
-                        Background="{DynamicResource SkuaSurfaceAltBrush}"
-                        BorderBrush="{DynamicResource SkuaBorderBrush}"
-                        BorderThickness="1"
-                        CornerRadius="10"
-                        Padding="8,2">
-                  <TextBlock Text="Monitored"
-                             FontSize="10"
-                             FontWeight="Bold"
-                             Foreground="{DynamicResource SkuaMutedTextBrush}" />
-                </Border>
-              </Grid>
-            </Border>
-          </DataTemplate>
-        </ListBox.ItemTemplate>
-        <ListBox.ContextMenu>
-          <ContextMenu>
-            <MenuItem Header="Remove Selected" Click="RemoveSelected_Click" />
-            <MenuItem Header="Clear All" Command="{Binding RemoveAllDropsCommand}" />
-          </ContextMenu>
-        </ListBox.ContextMenu>
-      </ListBox>
-    </Border>
-
-    <!-- Hint Footer -->
-    <TextBlock Grid.Row="3"
-               Text="💡 Use in-game exact item names. Press Delete to remove selected."
-               FontSize="11"
-               Foreground="{DynamicResource SkuaMutedTextBrush}" />
+    <!-- Alert sound -->
+    <Grid Grid.Row="3" ColumnDefinitions="Auto,96,Auto,110,*,Auto" ColumnSpacing="8">
+      <TextBlock Grid.Column="0" Text="Beep" VerticalAlignment="Center" Foreground="{DynamicResource SkuaMutedTextBrush}" />
+      <NumericUpDown Grid.Column="1" Minimum="1" Maximum="25" Value="{Binding SoundCount}" FormatString="0" ToolTip.Tip="How many beeps per drop" />
+      <TextBlock Grid.Column="2" Text="times every" VerticalAlignment="Center" Foreground="{DynamicResource SkuaMutedTextBrush}" />
+      <NumericUpDown Grid.Column="3" Minimum="10" Maximum="2000" Increment="10" Value="{Binding SoundDelay}" FormatString="0" ToolTip.Tip="Milliseconds between beeps">
+        <NumericUpDown.InnerRightContent>
+          <TextBlock Text="ms" FontSize="11" Foreground="{DynamicResource SkuaMutedTextBrush}" VerticalAlignment="Center" Margin="0,0,4,0" />
+        </NumericUpDown.InnerRightContent>
+      </NumericUpDown>
+      <Button Grid.Column="5" Classes="skua-button w84" Command="{Binding TestBeepCommand}" ToolTip.Tip="Play the alert">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <materialIcons:MaterialIcon Kind="VolumeHigh" Width="15" Height="15" />
+          <TextBlock Text="Test" VerticalAlignment="Center" />
+        </StackPanel>
+      </Button>
+    </Grid>
   </Grid>
 </UserControl>

@@ -11,6 +11,7 @@ using Skua.Core.Models;
 using Skua.Core.Models.Servers;
 using Skua.Core.Utils;
 using Skua.Manager.Avalonia.Services;
+using Skua.Shared.Avalonia.Services;
 using Skua.Shared.Avalonia.ViewModels;
 using Skua.Shared.Avalonia.ViewModels.Dialogs;
 using Skua.Shared.Avalonia.ViewModels.ScriptRepo;
@@ -21,13 +22,15 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Threading;
+using Avalonia.Threading;
 
 namespace Skua.Manager.Avalonia.ViewModels;
 
 public sealed partial class AccountManagerViewModel : BotControlViewModelBase
 {
     // Constructor and Dependencies
-    public AccountManagerViewModel(ISettingsService settingsService, IDialogService dialogService, IFileDialogService fileService)
+    public AccountManagerViewModel(ISettingsService settingsService, IDialogService dialogService, IFileDialogService fileService, IScriptManager scriptManager)
         : base("Accounts")
     {
         IMessengerExtensions.Register<AccountManagerViewModel, RemoveAccountMessage>(Messenger, this, (r, m) => r._RemoveAccount(m.Account));
@@ -38,14 +41,15 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
         IMessengerExtensions.Register<AccountManagerViewModel, RemoveAccountFromGroupMessage>(Messenger, this, (r, m) => r._RemoveAccountFromGroup(m.Group, m.Account));
         IMessengerExtensions.Register<AccountManagerViewModel, ReplaceAccountInGroupMessage>(Messenger, this, (r, m) => r._ReplaceAccountInGroup(m.Group, m.CurrentAccount, m.ReplacementAccount));
         IMessengerExtensions.Register<AccountManagerViewModel, RefreshAccountDisplayNamesMessage>(Messenger, this, (r, _) => r.RefreshAccountDisplayNames());
-        IMessengerExtensions.Register<AccountManagerViewModel, StartGroupMessage>(Messenger, this, (r, m) => r._StartGroup(m.Group, m.WithScript));
+        IMessengerExtensions.Register<AccountManagerViewModel, StartGroupMessage>(Messenger, this, (r, m) => r._StartGroup(m.Group, m.WithScript, m.NewWindow));
         StrongReferenceMessenger.Default.Register<AccountManagerViewModel, LoadScriptMessage, int>(this,
             (int)MessageChannels.ScriptStatus, (r, m) => r.HandleLoadScript(m));
         _settingsService = settingsService;
         _dialogService = dialogService;
         _fileService = fileService;
+        _scriptManager = scriptManager;
         ServerList = new();
-        Task.Run(async () => await _GetServers());
+        _ = _GetServers();
         Accounts = new();
         _GetSavedAccounts();
         _GetSavedGroups();
@@ -53,12 +57,27 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
         _syncThemes = _settingsService.Get("syncTheme", false);
         _scriptPath = _settingsService.Get("AutoStartScriptPath", string.Empty);
         _startWithScript = _settingsService.Get("AutoStartScript", false);
+        ScriptProfile = new ScriptOptionProfilePickerViewModel(null, _settingsService.Get("AutoStartScriptProfile", ScriptOptionProfiles.DefaultValue));
+        ScriptProfile.SetScript(_scriptPath, keepValue: true);
+        ScriptProfile.ValueChanged += SaveScriptProfileChoice;
+        _showTags = _settingsService.Get("ShowAccountTags", true);
+        _showGridView = _settingsService.Get("ShowGridView", false);
+        SetupSettingsWatcher();
+    }
+
+    /// <summary>
+    /// Keeps the messages registered in the constructor when another Manager tab is selected. The base method
+    /// unregisters them all and nothing registers them again, which left the group and account buttons dead.
+    /// </summary>
+    protected override void OnDeactivated()
+    {
     }
 
     private readonly string _exePath = SkuaExecutableLocator.ExecutablePath;
     private readonly ISettingsService _settingsService;
     private readonly IDialogService _dialogService;
     private readonly IFileDialogService _fileService;
+    private readonly IScriptManager _scriptManager;
 
     // Collections
     public RangedObservableCollection<IAccountItemViewModel> Accounts { get; }
@@ -79,10 +98,20 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
 
     // UI State Properties
     [ObservableProperty]
-    private bool _showTags;
+    private bool _showTags = true;
+
+    partial void OnShowTagsChanged(bool value)
+    {
+        PerformInternalSettingsChange(() => _settingsService.Set("ShowAccountTags", value));
+    }
 
     [ObservableProperty]
     private bool _showGridView;
+
+    partial void OnShowGridViewChanged(bool value)
+    {
+        PerformInternalSettingsChange(() => _settingsService.Set("ShowGridView", value));
+    }
 
     [ObservableProperty]
     private int _columns = 3;
@@ -129,12 +158,27 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
 
     // Script and Server Properties
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasScriptPath))]
     private string _scriptPath = string.Empty;
+
+    public bool HasScriptPath => !string.IsNullOrWhiteSpace(ScriptPath);
 
     partial void OnScriptPathChanged(string value)
     {
         if (!string.IsNullOrEmpty(value))
-            _settingsService.Set("AutoStartScriptPath", value);
+            PerformInternalSettingsChange(() => _settingsService.Set("AutoStartScriptPath", value));
+        ScriptProfile?.SetScript(value);
+        SaveScriptProfileChoice();
+    }
+
+    /// <summary>Options profile every account launched with the script uses (Default or a named profile).</summary>
+    public ScriptOptionProfilePickerViewModel ScriptProfile { get; }
+
+    private void SaveScriptProfileChoice()
+    {
+        if (ScriptProfile is null)
+            return;
+        PerformInternalSettingsChange(() => _settingsService.Set("AutoStartScriptProfile", ScriptProfile.Value ?? ScriptOptionProfiles.DefaultValue));
     }
 
     [ObservableProperty]
@@ -142,7 +186,7 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
 
     partial void OnStartWithScriptChanged(bool value)
     {
-        _settingsService.Set("AutoStartScript", value);
+        PerformInternalSettingsChange(() => _settingsService.Set("AutoStartScript", value));
     }
 
     [ObservableProperty]
@@ -151,7 +195,7 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
     partial void OnSelectedServerChanged(Server value)
     {
         if (value != null)
-            _settingsService.Set("LastServer", value.Name);
+            PerformInternalSettingsChange(() => _settingsService.Set("LastServer", value.Name));
     }
 
     private List<Server> _cachedServers = new();
@@ -209,45 +253,81 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
     [RelayCommand]
     public async Task StartAccounts()
     {
-        // TODO show dialog to choose between clients
-        // TODO manage ids for sync in the future
+        await StartAccountBatch(Accounts.Where(acc => acc.UseCheck).ToList(), "selected accounts", StartWithScript);
+    }
 
-        _syncThemes = _settingsService.Get("syncTheme", false);
-        foreach (IAccountItemViewModel acc in Accounts)
-        {
-            if (acc.UseCheck)
-            {
-                _LaunchAcc(acc.Username, acc.Password, acc.DisplayName, StartWithScript);
-                await Task.Delay(1000);
-            }
-        }
+    [RelayCommand]
+    public async Task StartAccountsInNewWindow()
+    {
+        await StartAccountBatch(Accounts.Where(acc => acc.UseCheck).ToList(), "selected accounts", StartWithScript, true);
+    }
+
+    [RelayCommand]
+    public async Task StartAllAccountsInNewWindow()
+    {
+        await StartAccountBatch(Accounts.ToList(), "all accounts", StartWithScript, true);
     }
 
     [RelayCommand]
     public async Task StartAllAccounts()
     {
-        _syncThemes = _settingsService.Get("syncTheme", false);
-        foreach (IAccountItemViewModel acc in Accounts)
+        await StartAccountBatch(Accounts.ToList(), "all accounts", StartWithScript);
+    }
+
+    private async Task StartAccountBatch(List<IAccountItemViewModel> accounts, string batchName, bool runScript, bool newWindow = false)
+    {
+        if (_isLaunching || accounts.Count == 0)
+            return;
+
+        try
         {
-            _LaunchAcc(acc.Username, acc.Password, acc.DisplayName, StartWithScript);
-            await Task.Delay(1000);
+            _isLaunching = true;
+            _syncThemes = _settingsService.Get("syncTheme", false);
+            string? hostInstanceId = newWindow ? Guid.NewGuid().ToString("N") : null;
+
+            foreach (IAccountItemViewModel account in accounts)
+            {
+                _LaunchAcc(account.Username, account.Password, account.DisplayName, runScript, hostInstanceId);
+                await Task.Delay(1000);
+            }
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"Error starting {batchName}{(newWindow ? " in a new window" : string.Empty)}: {ex.Message}");
+        }
+        finally
+        {
+            _isLaunching = false;
+            if (_pendingReload)
+            {
+                _pendingReload = false;
+                ScheduleReload();
+            }
         }
     }
 
     [RelayCommand]
     public async Task RemoveAccounts()
     {
-        List<IAccountItemViewModel> toRemove = new();
-        foreach (IAccountItemViewModel acc in Accounts)
+        List<IAccountItemViewModel> toRemove = Accounts.Where(acc => acc.UseCheck).ToList();
+        if (toRemove.Count == 0)
         {
-            if (acc.UseCheck)
-                toRemove.Add(acc);
+            _dialogService.ShowMessageBox("No accounts selected to remove.", "Remove Accounts");
+            return;
         }
 
+        string message = toRemove.Count == 1
+            ? $"Are you sure you want to remove account '{toRemove[0].Username}'?"
+            : $"Are you sure you want to remove all {toRemove.Count} selected accounts?";
+
+        if (_dialogService.ShowMessageBox(message, "Confirm Account Removal", true) != true)
+            return;
+
         foreach (IAccountItemViewModel acc in toRemove)
-            _RemoveAccount(acc);
+            _RemoveAccountInternal(acc);
 
         _SaveAccounts();
+        _SaveGroups();
     }
 
     [RelayCommand]
@@ -257,6 +337,7 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
         {
             account.UseCheck = false;
         }
+        SelectedAccountQuant = 0;
     }
 
     [RelayCommand]
@@ -309,9 +390,21 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
         {
             account.UseCheck = true;
         }
+        SelectedAccountQuant = Accounts.Count(a => a.UseCheck);
     }
 
     private void _RemoveAccount(IAccountItemViewModel account)
+    {
+        string message = $"Are you sure you want to remove account '{account.Username}'?";
+        if (_dialogService.ShowMessageBox(message, "Confirm Account Removal", true) != true)
+            return;
+
+        _RemoveAccountInternal(account);
+        _SaveAccounts();
+        _SaveGroups();
+    }
+
+    private void _RemoveAccountInternal(IAccountItemViewModel account)
     {
         if (account.UseCheck)
             SelectedAccountQuant--;
@@ -328,9 +421,6 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
         Accounts.Remove(account);
         FilteredAccounts.Remove(account);
         ReindexAccounts();
-
-        _SaveAccounts();
-        _SaveGroups();
     }
 
     private void AccountSelected(AccountManagerViewModel recipient, AccountSelectedMessage message)
@@ -351,13 +441,13 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
             return;
         }
 
-        bool runScript = withScript || StartWithScript;
-        _LaunchAcc(account.Username, account.Password, account.DisplayName, runScript);
+        _LaunchAcc(account.Username, account.Password, account.DisplayName, withScript);
     }
 
-    private async void _StartGroup(IGroupItemViewModel group, bool withScript)
+    private async void _StartGroup(IGroupItemViewModel group, bool withScript, bool newWindow = false)
     {
-        _syncThemes = _settingsService.Get("syncTheme", false);
+        if (_isLaunching)
+            return;
 
         if (withScript && string.IsNullOrEmpty(ScriptPath))
         {
@@ -365,15 +455,11 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
             return;
         }
 
-        bool runScript = withScript || StartWithScript;
-        foreach (IAccountItemViewModel account in group.Accounts)
-        {
-            _LaunchAcc(account.Username, account.Password, account.DisplayName, runScript);
-            await Task.Delay(1000);
-        }
+        await StartAccountBatch(group.Accounts.ToList(), $"group '{group.Name}'", withScript, newWindow);
     }
 
-    private void _LaunchAcc(string username, string password, string? displayName = null, bool? withScript = null)
+
+    private void _LaunchAcc(string username, string password, string? displayName = null, bool? withScript = null, string? hostInstanceId = null)
     {
         try
         {
@@ -391,22 +477,24 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
                 WorkingDirectory = SkuaExecutableLocator.WorkingDirectory
             };
 
+            if (!string.IsNullOrWhiteSpace(hostInstanceId))
+            {
+                psi.ArgumentList.Add("--host-instance");
+                psi.ArgumentList.Add(hostInstanceId);
+            }
             if (_syncThemes)
             {
                 psi.ArgumentList.Add("--use-theme");
                 psi.ArgumentList.Add(_settingsService.Get("CurrentTheme", "no-theme"));
             }
 
-            bool shouldUseScript = withScript ?? StartWithScript;
+            bool shouldUseScript = withScript == true;
             if (shouldUseScript && !string.IsNullOrEmpty(ScriptPath))
             {
                 psi.ArgumentList.Add("--run-script");
                 psi.ArgumentList.Add(ScriptPath);
-            }
-            else if (!string.IsNullOrEmpty(ScriptPath))
-            {
-                psi.ArgumentList.Add("--load-script");
-                psi.ArgumentList.Add(ScriptPath);
+                psi.ArgumentList.Add(ScriptOptionProfiles.LaunchArgument);
+                psi.ArgumentList.Add(ScriptProfile.Value ?? ScriptOptionProfiles.DefaultValue);
             }
 
             Process? process = Process.Start(psi);
@@ -452,6 +540,9 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
     {
         if (Groups.Contains(group))
         {
+            if (_dialogService.ShowMessageBox($"Are you sure you want to delete group '{group.Name}'?", "Confirm Delete Group", true) != true)
+                return;
+
             Groups.Remove(group);
             _SaveGroups();
         }
@@ -569,20 +660,33 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
 
     public void ApplyTagFilter()
     {
-        FilteredAccounts.Clear();
+        // Filter uses OR logic: shows accounts that have ANY of the selected tags
+        List<IAccountItemViewModel> target = _selectedTagFilters.Count == 0
+            ? Accounts.ToList()
+            : Accounts.Where(a => a.Tags.Any(t => _selectedTagFilters.Contains(t))).ToList();
 
-        if (_selectedTagFilters.Count == 0)
-        {
-            FilteredAccounts.AddRange(Accounts);
+        // Update in place: clearing and refilling rebuilt every row and threw the list back to the top
+        // each time the Manager got focus or a client saved settings.
+        if (FilteredAccounts.SequenceEqual(target))
             return;
+
+        for (int i = FilteredAccounts.Count - 1; i >= 0; i--)
+        {
+            if (!target.Contains(FilteredAccounts[i]))
+                FilteredAccounts.RemoveAt(i);
         }
 
-        // Filter uses OR logic: shows accounts that have ANY of the selected tags
-        IEnumerable<IAccountItemViewModel> filtered = Accounts.Where(a =>
-            a.Tags.Any(t => _selectedTagFilters.Contains(t))
-        );
+        for (int i = 0; i < target.Count; i++)
+        {
+            if (i < FilteredAccounts.Count && ReferenceEquals(FilteredAccounts[i], target[i]))
+                continue;
 
-        FilteredAccounts.AddRange(filtered);
+            int current = FilteredAccounts.IndexOf(target[i]);
+            if (current >= 0)
+                FilteredAccounts.Move(current, i);
+            else
+                FilteredAccounts.Insert(i, target[i]);
+        }
     }
 
     private void _UpdateFilteredTags()
@@ -615,13 +719,157 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
     [RelayCommand]
     public void SaveSetup()
     {
-        _SaveAccounts();
-        _settingsService.Set("AutoStartScriptPath", ScriptPath);
-        _settingsService.Set("AutoStartScript", StartWithScript);
+        PerformInternalSettingsChange(() =>
+        {
+            _SaveAccountsInternal();
+            _settingsService.Set("AutoStartScriptPath", ScriptPath);
+            _settingsService.Set("AutoStartScript", StartWithScript);
+        });
         _dialogService.ShowMessageBox("Manager setup and account selection successfully saved.", "Setup Saved");
     }
 
+    private volatile bool _isLaunching = false;
+    private volatile bool _pendingReload = false;
+    private int _isSavingInternalCounter = 0;
+    private FileSystemWatcher? _settingsWatcher;
+    private RegisteredWaitHandle? _registeredWaitHandle;
+    private EventWaitHandle? _globalNotifyEvent;
+    private CancellationTokenSource? _reloadDebounceCts;
+    private readonly object _reloadLock = new();
+
+    private void PerformInternalSettingsChange(Action action)
+    {
+        Interlocked.Increment(ref _isSavingInternalCounter);
+        try
+        {
+            action();
+        }
+        finally
+        {
+            Task.Delay(1000).ContinueWith(_ => Interlocked.Decrement(ref _isSavingInternalCounter));
+        }
+    }
+
+    public void ScheduleReload()
+    {
+        if (_isSavingInternalCounter > 0) return;
+        if (_isLaunching)
+        {
+            _pendingReload = true;
+            return;
+        }
+        lock (_reloadLock)
+        {
+            _reloadDebounceCts?.Cancel();
+            _reloadDebounceCts?.Dispose();
+            _reloadDebounceCts = new CancellationTokenSource();
+            CancellationToken token = _reloadDebounceCts.Token;
+
+            Task.Delay(250, token).ContinueWith(t =>
+            {
+                if (t.IsCanceled) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_isSavingInternalCounter > 0 || _isLaunching)
+                    {
+                        if (_isLaunching) _pendingReload = true;
+                        return;
+                    }
+                    ReloadAccountsAndGroups();
+                }, DispatcherPriority.Background);
+            }, TaskScheduler.Default);
+        }
+    }
+
+    private void SetupSettingsWatcher()
+    {
+        try
+        {
+            // 1. Cross-process instant signaling via named EventWaitHandle
+            try
+            {
+                _globalNotifyEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ClientFileSources.GlobalName("VibeSkua.Settings.Changed"));
+                _registeredWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                    _globalNotifyEvent,
+                    (state, timedOut) =>
+                    {
+                        ScheduleReload();
+                    },
+                    null,
+                    -1,
+                    false);
+            }
+            catch { }
+
+            // 2. FileSystemWatcher watching all write/create/rename events in Skua directory
+            string dir = ClientFileSources.SkuaDIR;
+            if (Directory.Exists(dir))
+            {
+                _settingsWatcher = new FileSystemWatcher(dir)
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                    EnableRaisingEvents = true
+                };
+
+                void OnFileChanged(string? fileName)
+                {
+                    if (string.IsNullOrEmpty(fileName)) return;
+                    if (!fileName.Equals("Skua.settings.json", StringComparison.OrdinalIgnoreCase)) return;
+                    ScheduleReload();
+                }
+
+                _settingsWatcher.Changed += (s, e) => OnFileChanged(e.Name);
+                _settingsWatcher.Created += (s, e) => OnFileChanged(e.Name);
+                _settingsWatcher.Renamed += (s, e) => OnFileChanged(e.Name);
+            }
+        }
+        catch { }
+    }
+
+    [RelayCommand]
+    public void ReloadAccounts()
+    {
+        ReloadAccountsAndGroups();
+    }
+
+    public void ReloadAccountsAndGroups()
+    {
+        try
+        {
+            _settingsService.ReloadSettings();
+            _RefreshServerLatencyIndicators();
+            _GetSavedAccounts();
+            _GetSavedGroups();
+            RefreshTagFilters();
+            ApplyTagFilter();
+        }
+        catch { }
+    }
+
+    private void _RefreshServerLatencyIndicators()
+    {
+        if (_cachedServers.Count == 0)
+            return;
+
+        int thresholdMs = Math.Clamp(_settingsService.Get("ServerLatencyThresholdMs", ServerLatencyClassifier.DefaultThresholdMs), 50, 2000);
+        int nearThresholdPercent = Math.Clamp(_settingsService.Get("ServerLatencyNearThresholdPercent", ServerLatencyClassifier.DefaultNearThresholdPercent), 50, 95);
+
+        foreach (Server server in _cachedServers)
+            server.LatencyStatus = ServerLatencyClassifier.Classify(server.Ping, thresholdMs, nearThresholdPercent);
+
+        // Replacing the same server instances refreshes the selector without losing its selected object.
+        ServerList.ReplaceRange(_cachedServers);
+    }
+
     private void _SaveAccounts()
+    {
+        PerformInternalSettingsChange(() =>
+        {
+            _SaveAccountsInternal();
+        });
+    }
+
+    private void _SaveAccountsInternal()
     {
         Dictionary<string, AccountData> accs = new(StringComparer.OrdinalIgnoreCase);
         foreach (IAccountItemViewModel account in Accounts)
@@ -640,44 +888,85 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
 
     private void _GetSavedAccounts()
     {
-        Accounts.Clear();
-        FilteredAccounts.Clear();
         Dictionary<string, AccountData>? accs = _settingsService.Get<Dictionary<string, AccountData>>("ManagedAccounts");
         if (accs is null)
             return;
 
+        // Remember which accounts are currently checked in UI
+        HashSet<string> currentlyChecked = Accounts.Where(a => a.UseCheck).Select(a => a.Username).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Remove accounts that are no longer in saved settings
+        for (int i = Accounts.Count - 1; i >= 0; i--)
+        {
+            if (!accs.ContainsKey(Accounts[i].Username))
+            {
+                Accounts.RemoveAt(i);
+            }
+        }
+
+        // Add or update accounts in-place
         foreach (KeyValuePair<string, AccountData> kvp in accs)
         {
             string password = kvp.Value.Password ?? string.Empty;
             if (password.StartsWith("enc:"))
                 password = Skua.Core.Utils.CryptoUtils.Decrypt(password);
 
-            AccountItemViewModel accountVm = new()
+            IAccountItemViewModel? existing = Accounts.FirstOrDefault(a => a.Username.Equals(kvp.Key, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
             {
-                Username = kvp.Key,
-                DisplayName = kvp.Value.DisplayName,
-                Password = password
-            };
-            foreach (string tag in kvp.Value.Tags)
-                accountVm.Tags.Add(tag);
-            Accounts.Add(accountVm);
+                existing.DisplayName = kvp.Value.DisplayName;
+                existing.Password = password;
+
+                if (kvp.Value.Tags != null)
+                {
+                    if (!existing.Tags.SequenceEqual(kvp.Value.Tags))
+                    {
+                        existing.Tags.Clear();
+                        foreach (string tag in kvp.Value.Tags)
+                            existing.Tags.Add(tag);
+                    }
+                }
+                else
+                {
+                    existing.Tags.Clear();
+                }
+            }
+            else
+            {
+                AccountItemViewModel accountVm = new()
+                {
+                    Username = kvp.Key,
+                    DisplayName = kvp.Value.DisplayName,
+                    Password = password,
+                    UseCheck = kvp.Value.UseCheck || currentlyChecked.Contains(kvp.Key)
+                };
+                if (kvp.Value.Tags != null)
+                {
+                    foreach (string tag in kvp.Value.Tags)
+                        accountVm.Tags.Add(tag);
+                }
+                Accounts.Add(accountVm);
+            }
         }
 
         ReindexAccounts();
-
         ApplyTagFilter();
+        SelectedAccountQuant = Accounts.Count(a => a.UseCheck);
     }
 
     private void _SaveGroups()
     {
-        List<GroupData> groupsData = Groups.Select(g => new GroupData
+        PerformInternalSettingsChange(() =>
         {
-            Name = g.Name,
-            Accounts = g.Accounts.Select<IAccountItemViewModel, string>(a => a.Username).ToList()
-        }).ToList();
+            List<GroupData> groupsData = Groups.Select(g => new GroupData
+            {
+                Name = g.Name,
+                Accounts = g.Accounts.Select<IAccountItemViewModel, string>(a => a.Username).ToList()
+            }).ToList();
 
-        _settingsService.Set("AccountGroups", groupsData);
-        _SaveAccounts();
+            _settingsService.Set("AccountGroups", groupsData);
+            _SaveAccountsInternal();
+        });
     }
 
     private void _GetSavedGroups()
@@ -744,49 +1033,133 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
 
             _cachedServers = servers;
 
-            // Measure pings before displaying servers
-            await _MeasureServerPings(_cachedServers);
+            // Populate and select a usable server immediately. Latency probes can take several seconds when
+            // a server is slow or unresponsive, and the login selector should not remain blank while they run.
+            _RefreshServerLatencyIndicators();
 
-            ServerList.AddRange(_cachedServers);
-
-            string lastServer = _settingsService.Get<string>("LastServer");
-            Server? serverToSelect = null;
-            if (!string.IsNullOrEmpty(lastServer))
-                serverToSelect = Enumerable.FirstOrDefault<Server>(ServerList, s => s.Name == lastServer);
+            string? lastServer = _settingsService.Get<string>("LastServer");
+            Server? serverToSelect = !string.IsNullOrWhiteSpace(lastServer)
+                ? ServerList.FirstOrDefault(server => string.Equals(server.Name, lastServer, StringComparison.OrdinalIgnoreCase))
+                : null;
             SelectedServer = serverToSelect ?? ServerList[0];
+
+            // Update the already-visible list when the latency measurements finish.
+            await _MeasureServerPings(_cachedServers);
+            _RefreshServerLatencyIndicators();
         }
-        catch
+        catch (Exception ex)
         {
+            Trace.WriteLine($"Failed to load Manager server list: {ex}");
         }
     }
 
     private async Task _MeasureServerPings(List<Server> servers)
     {
-        const int TimeoutMs = 2000;
-        const long FailedPing = 9999;
-
-        List<Task> pingTasks = servers.Select(server => Task.Run(async () =>
-        {
-            using (System.Net.NetworkInformation.Ping pinger = new())
-            {
-                try
-                {
-                    System.Net.NetworkInformation.PingReply reply = await pinger.SendPingAsync(server.IP, TimeoutMs);
-                    server.Ping = reply.Status == System.Net.NetworkInformation.IPStatus.Success
-                        ? reply.RoundtripTime
-                        : FailedPing;
-                }
-                catch
-                {
-                    server.Ping = FailedPing;
-                }
-            }
-        })).ToList();
-
-        await Task.WhenAll(pingTasks);
+        int thresholdMs = _settingsService.Get("ServerLatencyThresholdMs", ServerLatencyClassifier.DefaultThresholdMs);
+        int nearThresholdPercent = _settingsService.Get("ServerLatencyNearThresholdPercent", ServerLatencyClassifier.DefaultNearThresholdPercent);
+        await ServerLatencyTester.MeasureAsync(servers, thresholdMs, nearThresholdPercent);
     }
 
     // Script Commands
+    /// <summary>
+    /// Opens the selected script's shared options editor in the Manager.
+    /// </summary>
+    [RelayCommand]
+    public async Task EditScriptOptions()
+    {
+        string scriptPath = ScriptPath;
+        if (string.IsNullOrWhiteSpace(scriptPath))
+        {
+            _dialogService.ShowMessageBox("Please select a script first.", "No Script Selected");
+            return;
+        }
+
+        if (!File.Exists(scriptPath))
+        {
+            _dialogService.ShowMessageBox($"Script file not found:\n{scriptPath}", "Script Not Found");
+            return;
+        }
+
+        await ScriptOptionProfiles.ConfigureAsync(_scriptManager, _dialogService, scriptPath, ScriptProfile.Value);
+    }
+
+    [RelayCommand]
+    public async Task NewScriptProfile()
+    {
+        if (!HasScriptPath || !File.Exists(ScriptPath))
+        {
+            _dialogService.ShowMessageBox("Please select a script first.", "No Script Selected");
+            return;
+        }
+
+        string? name = AskScriptProfileName("New Options Profile", string.Empty);
+        if (name is null)
+            return;
+
+        string? sourceValue = ScriptProfile.Value;
+        ScriptOptionProfiles.Profile? created = ScriptOptionProfiles.Create(ScriptOptionProfiles.ScriptKey(ScriptPath), name);
+        if (created is null)
+        {
+            _dialogService.ShowMessageBox($"A profile named \"{name}\" already exists for this script.", "Options Profiles");
+            return;
+        }
+
+        ScriptProfile.Select(created.Storage);
+        SaveScriptProfileChoice();
+        // The new profile starts as a copy of the profile that was selected.
+        await ScriptOptionProfiles.ConfigureAsync(_scriptManager, _dialogService, ScriptPath, created.Storage, sourceValue ?? ScriptOptionProfiles.DefaultValue);
+    }
+
+    [RelayCommand]
+    public void RenameScriptProfile()
+    {
+        if (!HasScriptPath || !ScriptProfile.IsNamedProfile)
+            return;
+
+        string storage = ScriptProfile.Value!;
+        string? name = AskScriptProfileName("Rename Options Profile", ScriptProfile.SelectedChoice?.Name ?? string.Empty);
+        if (name is null)
+            return;
+
+        if (!ScriptOptionProfiles.Rename(ScriptOptionProfiles.ScriptKey(ScriptPath), storage, name))
+        {
+            _dialogService.ShowMessageBox($"A profile named \"{name}\" already exists for this script.", "Options Profiles");
+            return;
+        }
+        ScriptProfile.Refresh();
+    }
+
+    [RelayCommand]
+    public void DeleteScriptProfile()
+    {
+        if (!HasScriptPath || !ScriptProfile.IsNamedProfile)
+            return;
+
+        if (_dialogService.ShowMessageBox($"Delete the options profile \"{ScriptProfile.SelectedChoice?.Name}\"?", "Options Profiles", true) != true)
+            return;
+
+        ScriptOptionProfiles.Delete(ScriptOptionProfiles.ScriptKey(ScriptPath), ScriptProfile.Value!);
+        ScriptProfile.Select(ScriptOptionProfiles.DefaultValue);
+        SaveScriptProfileChoice();
+    }
+
+    private string? AskScriptProfileName(string title, string current)
+    {
+        var dialog = new InputDialogViewModel(title, "Profile name:", "e.g., Group A", numericInputOnly: false) { DialogTextInput = current };
+        if (_dialogService.ShowDialog(dialog) != true)
+            return null;
+
+        string name = dialog.DialogTextInput?.Trim() ?? string.Empty;
+        if (name.Length == 0)
+            return null;
+        if (name.Equals(ScriptOptionProfiles.DefaultProfileName, StringComparison.OrdinalIgnoreCase))
+        {
+            _dialogService.ShowMessageBox($"\"{ScriptOptionProfiles.DefaultProfileName}\" is reserved for the script's own options.", "Options Profiles");
+            return null;
+        }
+        return name;
+    }
+
     [RelayCommand]
     public void ChangeScriptPath()
     {
@@ -813,6 +1186,10 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
     private void HandleLoadScript(LoadScriptMessage message)
     {
         if (string.IsNullOrEmpty(message.Path))
+            return;
+
+        var armyQueue = Ioc.Default.GetService<ArmyQueueViewModel>();
+        if (armyQueue != null && armyQueue.HasPendingScriptTarget)
             return;
 
         ScriptPath = message.Path;

@@ -1,11 +1,11 @@
 using CommunityToolkit.Mvvm.Messaging;
-using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Skua.Core.Interfaces;
 using Skua.Core.Interfaces.Services;
 using Skua.Core.Scripts;
 using Skua.Core.Services;
 using Skua.Core.Utils;
+using System.IO.Compression;
 using System.Reflection;
 using System.Reflection.PortableExecutable;
 
@@ -28,6 +28,7 @@ public static class Services
         services.AddSingleton<IScriptPathResolver, ScriptPathResolver>();
         services.AddSingleton<ILoadoutService, LoadoutService>();
         services.AddSingleton<IDiscordWebhookService, DiscordWebhookService>();
+        services.AddSingleton<IScriptWatchdogService, ScriptWatchdogService>();
 
         return services;
     }
@@ -50,7 +51,7 @@ public static class Services
         }
     }
 
-    private static List<PortableExecutableReference>? _cachedBaseReferences;
+    private static List<string>? _cachedBaseReferences;
     private static readonly object _referenceCacheLock = new();
 
     public static Compiler CreateCompiler(IServiceProvider s)
@@ -128,6 +129,7 @@ public static class Services
                         typeof(Enumerable).Assembly.Location,
                         typeof(ScriptManager).Assembly.Location,
                         typeof(System.Text.RegularExpressions.Regex).Assembly.Location,
+                        typeof(ZipArchive).Assembly.Location,
                     };
 
                     foreach (string path in refPaths)
@@ -135,24 +137,12 @@ public static class Services
                         AddAssemblyPath(path);
                     }
 
-                    List<PortableExecutableReference> refs = new(assemblyMap.Count);
-                    foreach (string path in assemblyMap.Values)
-                    {
-                        try
-                        {
-                            refs.Add(MetadataReference.CreateFromFile(path));
-                        }
-                        catch
-                        {
-                        }
-                    }
-
-                    _cachedBaseReferences = refs;
+                    _cachedBaseReferences = [.. assemblyMap.Values];
                 }
             }
         }
 
-        compiler.AddAssemblies(_cachedBaseReferences);
+        compiler.AddReferencePaths(_cachedBaseReferences);
         compiler.AddNamespaces(new[]
         {
             "System",

@@ -28,6 +28,8 @@ public class Externalizer {
 
         // Game object access
         this.addCallback("getGameObject", Main.getGameObject);
+        this.addCallback("getListIfChanged", Main.getListIfChanged);
+        this.addCallback("getGameObjects", Main.getGameObjects);
         this.addCallback("getGameObjectS", Main.getGameObjectS);
         this.addCallback("getGameObjectKey", Main.getGameObjectKey);
         this.addCallback("setGameObject", Main.setGameObject);
@@ -41,6 +43,11 @@ public class Externalizer {
         // Server
         this.addCallback("connectToServer", Server.connectToServer);
         this.addCallback("clickServer", Server.clickServer);
+        this.addCallback("loadPolicyFile", Server.loadPolicyFile);
+        this.addCallback("loadPolicyFiles", Server.loadPolicyFiles);
+        this.addCallback("killLoginModals", Server.killLoginModals);
+        this.addCallback("resetConnectionState", Server.resetConnectionState);
+        this.addCallback("getActiveModalMessage", Server.getActiveModalMessage);
 
         // Player
         this.addCallback("isLoggedIn", Player.isLoggedIn);
@@ -68,6 +75,8 @@ public class Externalizer {
         this.addCallback("getTargetMonster", Monster.getTargetMonster);
         this.addCallback("attackMonsterName", Monster.attackMonsterByName);
         this.addCallback("attackMonsterID", Monster.attackMonsterByID);
+        this.addCallback("selectMonsterName", Monster.selectMonsterByName);
+        this.addCallback("selectMonsterID", Monster.selectMonsterByID);
 
         // Skills
         this.addCallback("canUseSkill", Skills.canUseSkill);
@@ -85,6 +94,7 @@ public class Externalizer {
         this.addCallback("isFavoriteItem", Inventory.isFavoriteItem);
         this.addCallback("inventoryPool", Inventory.inventoryPool);
         this.addCallback("inventoryHasSpaceFor", Inventory.inventoryHasSpaceFor);
+        this.addCallback("equipState", Inventory.equipState);
 
         // Shop
         this.addCallback("buyItemByName", Shop.buyItemByName);

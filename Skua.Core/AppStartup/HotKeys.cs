@@ -29,9 +29,26 @@ public class HotKeys
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
     public static bool IsHostProcess { get; set; } = false;
+    public static int ParentHostProcessId { get; set; } = 0;
     public static IntPtr ActiveChildHwnd { get; set; } = IntPtr.Zero;
     public static IntPtr HostHwnd { get; set; } = IntPtr.Zero;
     public static Func<uint, IntPtr>? GetChildHwndForPid { get; set; }
+    // Set by the tab host: whether a process is one of its own tabs.
+    public static Func<uint, bool>? IsOwnTabPid { get; set; }
+
+    /// <summary>
+    /// Whether a window of this process should handle a key pressed while <paramref name="pid"/> is in front. Every
+    /// host window hooks the keyboard system-wide, and the newest hook runs first and swallows the keys it handles, so
+    /// a host only takes keys for itself and its own tabs and leaves other host windows' keys to them.
+    /// </summary>
+    public static bool IsOwnedByThisHost(uint pid)
+    {
+        if (pid == 0)
+            return false;
+        if (pid == (uint)Environment.ProcessId)
+            return true;
+        return IsOwnTabPid?.Invoke(pid) ?? IsSkuaProcess(pid);
+    }
 
     private static readonly List<string> _actionList = new()
     {
@@ -110,7 +127,8 @@ public class HotKeys
         "ToggleUntargetDead",
         "ToggleUntargetSelf",
         "PlayerRest",
-        "RejectAllDrops"
+        "RejectAllDrops",
+        "TogglePauseScript"
     };
 
     public static int GetActionId(string actionName) => _actionList.IndexOf(actionName);
@@ -129,6 +147,7 @@ public class HotKeys
     {
         if (binding == "ToggleScript") return "Start Script";
         if (binding == "ArmyLoadScriptAll") return "Load Script to All";
+        if (binding == "OpenQuickLaunch") return "Open Quick Account Launch";
         string decamelized = Regex.Replace(binding, "([a-z])([A-Z])", "$1 $2");
         if (decamelized.StartsWith("Toggle ")) return decamelized.Substring(7);
         if (decamelized.StartsWith("Toggle")) return decamelized.Substring(6);
@@ -139,6 +158,7 @@ public class HotKeys
     {
         return binding switch
         {
+            "OpenQuickLaunch" => "Opens Quick Account Launch to launch saved accounts or groups.",
             // IScriptOption
             "ToggleRejectAllDrops" => "When enabled, will reject all items that drop.",
             "ToggleAggroAllMonsters" => "Provokes all monsters in the MAP, causing them to attack you simultaneously.",
@@ -198,6 +218,7 @@ public class HotKeys
             // Utilities
             "Logout" => "Safely logs your character out to the login screen.",
             "StopScript" => "Stops the currently running bot script.",
+            "TogglePauseScript" => "Pauses the running bot script, or resumes it if it is paused.",
             "PlayerRest" => "Forces your character to sit and rest.",
             "RejectAllDrops" => "Instantly rejects all items in the drop UI.",
             "LoadScript" => "Opens the file browser to load a new script.",
@@ -341,7 +362,25 @@ public class HotKeys
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, ref COPYDATASTRUCT lParam);
+    private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, ref COPYDATASTRUCT lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+
+    // These wait for the game, which answers on the window's thread: run there, they would freeze the window.
+    private static void RunInBackground(string name, Action action)
+    {
+        Task.Run(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception e)
+            {
+                System.Diagnostics.Trace.WriteLine($"Hotkey {name} failed: {e.GetType().Name}: {e.Message}");
+            }
+        });
+    }
 
     private static void ExecuteOrForward(string actionName, Action localExecute)
     {
@@ -380,7 +419,7 @@ public class HotKeys
                 cds.dwData = (IntPtr)0x484B;
                 cds.cbData = (actionName.Length + 1) * 2;
                 cds.lpData = Marshal.StringToHGlobalUni(actionName);
-                SendMessage(childHwnd, 0x004A, IntPtr.Zero, ref cds);
+                SendMessageTimeout(childHwnd, 0x004A, IntPtr.Zero, ref cds, SMTO_ABORTIFHUNG, 2000, out _);
                 Marshal.FreeHGlobal(cds.lpData);
                 return;
             }
@@ -407,9 +446,10 @@ public class HotKeys
         _hotkeyRegistry["ToggleDisableFX"] = new RelayCommand(() => ExecuteOrForward("ToggleDisableFX", () => Ioc.Default.GetRequiredService<IScriptOption>().DisableFX ^= true));
         _hotkeyRegistry["ToggleMagnetise"] = new RelayCommand(() => ExecuteOrForward("ToggleMagnetise", () => Ioc.Default.GetRequiredService<IScriptOption>().Magnetise ^= true));
         _hotkeyRegistry["ToggleInfiniteRange"] = new RelayCommand(() => ExecuteOrForward("ToggleInfiniteRange", () => Ioc.Default.GetRequiredService<IScriptOption>().InfiniteRange ^= true));
-        _hotkeyRegistry["Logout"] = new RelayCommand(() => ExecuteOrForward("Logout", () => Ioc.Default.GetRequiredService<IScriptServers>().Logout()));
+        _hotkeyRegistry["Logout"] = new RelayCommand(() => ExecuteOrForward("Logout", () => RunInBackground("Logout", () => Ioc.Default.GetRequiredService<IScriptServers>().Logout())));
         _hotkeyRegistry["StopScript"] = new RelayCommand(() => ExecuteOrForward("StopScript", () => Ioc.Default.GetRequiredService<IScriptManager>().StopScript()));
-        _hotkeyRegistry["JumpToHome"] = new RelayCommand(() => ExecuteOrForward("JumpToHome", () => Ioc.Default.GetRequiredService<IScriptMap>().Join("home", "Enter", "Spawn")));
+        _hotkeyRegistry["TogglePauseScript"] = new RelayCommand(() => ExecuteOrForward("TogglePauseScript", TogglePauseScriptLocal));
+        _hotkeyRegistry["JumpToHome"] = new RelayCommand(() => ExecuteOrForward("JumpToHome", () => RunInBackground("JumpToHome", () => Ioc.Default.GetRequiredService<IScriptMap>().Join("home", "Enter", "Spawn"))));
 
         // Army Control
         _hotkeyRegistry["ArmyStartScripts"] = new RelayCommand(() => ExecuteOrForward("ArmyStartScripts", () => BroadcastArmyMessage(0x0400 + 450, 99, 1)));
@@ -568,6 +608,14 @@ public class HotKeys
     private static void ToggleScriptLocal()
     {
         StrongReferenceMessenger.Default.Send<ToggleScriptMessage, int>((int)MessageChannels.ScriptStatus);
+    }
+
+    private static async void TogglePauseScriptLocal()
+    {
+        // Same as the Script Loader's Pause/Resume button; its status text follows ScriptPaused.
+        IScriptManager manager = Ioc.Default.GetRequiredService<IScriptManager>();
+        if (manager.ScriptRunning)
+            await manager.SetPausedAsync(!manager.ScriptPaused);
     }
 
     private static void LoadScriptLocal()

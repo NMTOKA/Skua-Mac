@@ -83,7 +83,7 @@ internal static class MacNotifications
 
     private static NativeMenuItem Toggle(string header, Kind kind)
     {
-        NativeMenuItem item = new(header) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _enabled.HasFlag(kind) };
+        NativeMenuItem item = new(header) { ToggleType = MenuItemToggleType.CheckBox, IsChecked = _enabled.HasFlag(kind) };
         item.Click += (_, _) =>
         {
             _enabled ^= kind;

@@ -66,7 +66,7 @@ Want to build it yourself or see how it works? See [README-macOS.md](README-macO
 
 
 
-## Credits & Acknowledgements
+### Manual .NET build
 
 * **[auqw/skua](https://github.com/auqw/skua)** — Original Skua framework and core botting API.
 * **[ArrowDev](https://github.com/ArrowDev123/Skua) (BlackArrow on Discord)** — Early Avalonia UI port foundation.
@@ -75,8 +75,32 @@ Want to build it yourself or see how it works? See [README-macOS.md](README-macO
 
 ---
 
-### Copyright & Disclaimer
+## Project layout
 
-**Educational & Personal Use Only:** This project is a derivative of [auqw/skua](https://github.com/auqw/skua) and is provided "as-is" under the MIT License. I do not claim ownership of the original assets, game data, or the intellectual property of the game developers.
- 
-**Disclaimer:** Use of this software may violate the Terms of Service of the associated game. The author assumes no responsibility for any account actions, bans, or other consequences taken by game developers against users of this software. By using this tool, you acknowledge that you do so entirely at your own risk. If your PC decides to commit a toaster bath, that is not my problem.
+| Directory | Purpose |
+| --- | --- |
+| `Skua.App.Avalonia/` | Main desktop client. |
+| `Skua.Manager.Avalonia/` | Account and client Manager. |
+| `Skua.Core/`, `Skua.Core.Interfaces/`, `Skua.Core.Models/`, `Skua.Core.Utils/` | Core services, APIs, models, and shared utilities. |
+| `Skua.Shared.Avalonia/` | Shared Avalonia UI components and assets. |
+| `Skua.Plugin.*` | Optional client plugins, including OMNISCOPE, ButlerV5, Cosmetics, and Daily Tracker. |
+| `Skua.App.Android/` | Android remote-control companion. |
+| `Skua.AS3/` | ActionScript 3 game-client sources and compiler setup. |
+| `BuildTools/` | Build, packaging, and runtime-staging helpers. |
+| `FFDec/` | Bundled FFDec tooling used by source-inspection features. |
+
+---
+
+## Credits
+
+- [auqw/skua](https://github.com/auqw/skua) for the original Skua framework and core botting API.
+- [ArrowDev](https://github.com/ArrowDev123/Skua) for the early Avalonia UI port foundation.
+- [NinjaXz](https://github.com/NinjaXz) and the VibeSkua contributors for the upstream project and ongoing development.
+
+---
+
+## License and disclaimer
+
+VibeSkua is provided under the MIT License. It is a derivative project built on the Skua framework. Original game assets, data, and intellectual property remain the property of their respective owners.
+
+**Educational and personal use only.** Use of this software may violate the associated game's Terms of Service. You are responsible for understanding and accepting the risks of using it, including possible account actions. The project is provided "as is", without warranty.

@@ -9,6 +9,7 @@ using Skua.Manager.Avalonia.ViewModels;
 using Skua.Shared.Avalonia.ViewModels.Dialogs;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -31,6 +32,7 @@ public partial class AccountManagerUserControl : UserControl
         WeakReferenceMessenger.Default.Register<AccountManagerUserControl, EditAccountMessage>(this, (r, m) => r.EditAccount(m.Account));
         WeakReferenceMessenger.Default.Register<AccountManagerUserControl, AddAccountToGroupMessage>(this, (r, m) => r.AddAccountToGroup(m.Account));
         WeakReferenceMessenger.Default.Register<AccountManagerUserControl, AddTagsMessage>(this, (r, m) => r.EditAccountTags(m.Account));
+        AttachedToVisualTree += (s, e) => _viewModel.ReloadAccountsAndGroups();
         Unloaded += OnUnloaded;
     }
 
@@ -100,10 +102,17 @@ public partial class AccountManagerUserControl : UserControl
             return;
         }
 
-        foreach (IAccountItemViewModel account in selected)
+        try
         {
-            WeakReferenceMessenger.Default.Send(new StartAccountMessage(account, true));
-            await Task.Delay(1000);
+            foreach (IAccountItemViewModel account in selected)
+            {
+                WeakReferenceMessenger.Default.Send(new StartAccountMessage(account, true));
+                await Task.Delay(1000);
+            }
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"Error in StartSelectedWithScriptAsync: {ex.Message}");
         }
     }
 
@@ -231,6 +240,14 @@ public partial class AccountManagerUserControl : UserControl
 
     private void AddAccountToGroup(IAccountItemViewModel account)
     {
+        // When accounts are checked, use the checked selection rather than only the
+        // account whose context menu was clicked.
+        if (_viewModel.Accounts.Any(selectedAccount => selectedAccount.UseCheck))
+        {
+            AddSelectedToGroupAction();
+            return;
+        }
+
         SelectGroupDialogViewModel dialogVm = new(_viewModel.Groups);
         bool? result = _dialogService.ShowDialog(dialogVm, "Add to Group");
         if (result == true && dialogVm.SelectedGroup != null)

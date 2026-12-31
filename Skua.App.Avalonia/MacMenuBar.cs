@@ -116,9 +116,9 @@ internal sealed class MacMenuBar
         item.IsEnabled = source.IsEnabled;
         item.ToggleType = source.ToggleType switch
         {
-            MenuItemToggleType.CheckBox => NativeMenuItemToggleType.CheckBox,
-            MenuItemToggleType.Radio => NativeMenuItemToggleType.Radio,
-            _ => NativeMenuItemToggleType.None,
+            MenuItemToggleType.CheckBox => MenuItemToggleType.CheckBox,
+            MenuItemToggleType.Radio => MenuItemToggleType.Radio,
+            _ => MenuItemToggleType.None,
         };
         item.IsChecked = source.IsChecked;
     }

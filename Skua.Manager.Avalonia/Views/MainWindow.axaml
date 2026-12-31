@@ -5,16 +5,15 @@
         xmlns:sharedShell="clr-namespace:Skua.Shared.Avalonia.Controls.Shell;assembly=Skua.Shared.Avalonia"
         x:Class="Skua.Manager.Avalonia.Views.MainWindow"
         Classes="skua"
-        d:DesignWidth="800"
+        d:DesignWidth="850"
         d:DesignHeight="500"
         Title="{Binding Title}"
-        Width="700"
+        Width="850"
         Height="500"
         WindowStartupLocation="CenterScreen"
         Icon="avares://Skua.Shared.Avalonia/Assets/SkuaIcon.ico"
-        SystemDecorations="BorderOnly"
+        WindowDecorations="BorderOnly"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaChromeHints="NoChrome"
         ExtendClientAreaTitleBarHeightHint="32">
 
     <!-- This root class enables shared shell selectors from Theme.axaml (Window.skua ...). -->
