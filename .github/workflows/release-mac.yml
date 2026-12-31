@@ -26,6 +26,12 @@ jobs:
         with:
           node-version: '22'
 
+      # build-mac.sh trims a Java runtime from this JDK (jlink) to bundle with FFDec.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Build Skua Mac.app and DMG
         run: ./build-mac.sh --dmg
 

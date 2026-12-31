@@ -359,11 +359,11 @@ public partial class ScriptMap : IScriptMap
                     CreateNoWindow = true,
                     UseShellExecute = false,
                     RedirectStandardError = true,
-                    FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "java",
+                    FileName = OperatingSystem.IsWindows() ? "cmd.exe" : BundledJava(),
                     WorkingDirectory = Path.Combine(AppContext.BaseDirectory, "FFDec"),
                     Arguments = OperatingSystem.IsWindows()
                         ? $"/c ffdec.bat -export script \"{_cachePath}\\tmp\" \"{_cachePath}\\{fileName}\""
-                        : $"-jar ffdec.jar -export script \"{Path.Combine(_cachePath, "tmp")}\" \"{Path.Combine(_cachePath, fileName)}\""
+                        : $"-Djava.awt.headless=true -jar ffdec.jar -export script \"{Path.Combine(_cachePath, "tmp")}\" \"{Path.Combine(_cachePath, fileName)}\""
                 }
             };
             decompile.Start();
@@ -379,6 +379,13 @@ public partial class ScriptMap : IScriptMap
                 Trace.WriteLine($"Decompilation of \"{fileName}\" took {sw.Elapsed:s\\.ff}s");
             return Directory.Exists(Path.Combine(_cachePath, "tmp"));
         }
+    }
+
+    // The macOS app ships its own Java next to FFDec; elsewhere fall back to whatever "java" is installed.
+    private static string BundledJava()
+    {
+        string bundled = Path.Combine(AppContext.BaseDirectory, "FFDec", "jre", "bin", "java");
+        return File.Exists(bundled) ? bundled : "java";
     }
 
     public void ClearMapItemsCache(string? specificMap = null)

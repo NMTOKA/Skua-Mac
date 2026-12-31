@@ -61,7 +61,8 @@ Known differences under Ruffle:
   - **Rosetta 2**: `softwareupdate --install-rosetta --agree-to-license`
   - **Artix Game Launcher** in `/Applications`. Its `PepperFlashPlayer.plugin` is used at runtime and is not
     redistributed here. Override the path with `SKUA_PPAPI=/path/to/PepperFlashPlayer.plugin`.
-- Java (optional, only for map item parsing via FFDec).
+- A JDK 17 or newer (only to build: `build-mac.sh` trims a Java runtime from it with `jlink` and bundles it with FFDec,
+  so users need no Java for the map item lookup).
 
 ## Build the app
 

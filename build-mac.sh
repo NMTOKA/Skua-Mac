@@ -58,6 +58,27 @@ ditto "$HOST_SRC/node_modules/electron/dist" "$HOST_DST/node_modules/electron/di
 echo "==> Bundling the Ruffle game host"
 "$ROOT/Skua.RuffleHost/build.sh" "$MACOS/RuffleHost"
 
+echo "==> Bundling FFDec and a small Java runtime (Get Map Item)"
+# Map item lookup decompiles the map's SWF with FFDec, which needs Java. Macs don't ship one, so bundle a trimmed
+# runtime built with jlink from whichever JDK (17 or newer) is installed here.
+JLINK=""
+for home in "${JAVA_HOME:-}" "$(/usr/libexec/java_home 2>/dev/null || true)" /opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home /opt/homebrew/opt/openjdk; do
+  [ -n "$home" ] && [ -x "$home/bin/jlink" ] && JLINK="$home/bin/jlink" && break
+done
+if [ -z "$JLINK" ]; then
+  echo "error: no JDK with jlink found (needed to bundle Java for FFDec). Install one, e.g. brew install openjdk." >&2
+  exit 1
+fi
+rsync -a --exclude 'ffdec.bat' --exclude 'CHANGELOG.md' --exclude 'README.md' "$ROOT/FFDec/" "$MACOS/FFDec/"
+"$JLINK" --add-modules java.base,java.desktop,java.logging,java.xml,java.prefs,java.sql,java.naming,java.management,java.scripting,java.compiler,jdk.unsupported,java.net.http,jdk.crypto.ec,jdk.zipfs \
+  --strip-debug --no-man-pages --no-header-files --compress=zip-6 --output "$MACOS/FFDec/jre"
+# jlink writes some files read-only, which xattr and the temp-folder cleanup trip over.
+chmod -R u+w "$MACOS/FFDec"
+# Keep the JDK's licence texts, but outside the runtime folder: their symlinks make codesign treat the folders as bundles.
+mkdir -p "$CONTENTS/Resources/Java-licenses"
+cp -RL "$MACOS/FFDec/jre/legal/." "$CONTENTS/Resources/Java-licenses/"
+rm -rf "$MACOS/FFDec/jre/legal"
+
 echo "==> Icon"
 ICONSET="$STAGE/VibeSkua.iconset"
 rm -rf "$ICONSET" && mkdir -p "$ICONSET"
