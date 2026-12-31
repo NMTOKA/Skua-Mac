@@ -5,6 +5,9 @@ A native macOS version of the AQW bot client [VibeSkua](https://github.com/Ninja
 
 ### New in this version
 
+- **Big update from VibeSkua 2.1.7 (2.5.0):** Skua Mac now includes everything VibeSkua added since 2.0.2, including the script watchdog and relogin fixes, the Calendar tool, script option profiles, saving all logs, more reliable quests, equipping, bank and drops, and the new look of the Script Repo and title bars. Plugins such as Omniscope come with it.
+- **Remote control is off on Mac (2.5.0):** VibeSkua can run a small web server for its Android app. It has no password, so on Mac it stays off unless you turn it on under Options.
+- **Known gap (2.5.0):** the login screen no longer says "Mac Port".
 - **Butler (2.4.5):** the updated Butler (follow your master between rooms and cells, copy walking, quest sync, Send All, roster window) is now included and appears under the Plugins menu.
 - **Map items (2.4.5):** the **Get Map Item** lookup now works on Mac. Skua Mac includes its own copy of Java and FFDec, so nothing extra to install.
 - **UltrasLW (2.4.4):** if the first copy failed and left an empty UltrasLW folder, Skua Mac installs it again. An UltrasLW folder you have not edited is replaced when a newer pack comes with the app. A folder you have edited is kept. Resetting scripts still puts UltrasLW back.
