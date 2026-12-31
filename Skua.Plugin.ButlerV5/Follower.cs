@@ -8,6 +8,9 @@ namespace ButlerV5;
 public class FollowerSettings
 {
     public required Func<bool> PassiveAttack { get; init; }
+
+    /// <summary>Keep casting the class's friendly skills while there is nothing to fight.</summary>
+    public required Func<bool> PreBuff { get; init; }
     public required Func<int> GotoDelayMs { get; init; }
     public required Func<int> RescueThreshold { get; init; }
     public required Func<bool> LeechMode { get; init; }
@@ -17,9 +20,13 @@ public class FollowerSettings
     public required Func<string> CustomBypassIds { get; init; }
     public required Func<bool> LevelFake { get; init; }
     public required Func<bool> QuestClone { get; init; }
+    public required Func<bool> QuestSync { get; init; }
 
     /// <summary>Keep issuing goto even when already in the master's map and cell.</summary>
     public required Func<bool> AlwaysGoto { get; init; }
+
+    /// <summary>Mirror the master's movement while already in the same room and cell.</summary>
+    public required Func<bool> CopyWalk { get; init; }
 
     /// <summary>Nuclear bypass: max every quest slot client-side. Supersedes QuestClone and QuestBypasses.</summary>
     public required Func<bool> UnlockAllQuests { get; init; }
@@ -33,6 +40,9 @@ public class FollowerSettings
 
     /// <summary>Called once when a script suspends the follow (shows the warning box).</summary>
     public Action<string>? ScriptSuspendNotice { get; init; }
+
+    /// <summary>Skua's loaded advanced skill sets, to pick a mode the class actually has.</summary>
+    public Func<IEnumerable<AdvancedSkill>?>? SkillSets { get; init; }
 }
 
 public enum FollowSource
@@ -56,18 +66,25 @@ public class Follower
 {
     private const int LoopDelayMs = 250;
     private const int JumpMinIntervalMs = 500;
+    private const int NoRoomNumberGraceMs = 2000;
+    private const int MasterMissingGraceMs = 2000;
     private const string ParkMap = "whitemap-100000";
 
     private readonly IScriptInterface _bot;
     private readonly FollowerSettings _settings;
     // Detailed diagnostic text first; anonymous Skua script-log status second.
     private readonly Action<string, string> _log;
+    private readonly FriendlyBuffs _buffs;
 
     private CancellationTokenSource? _cts;
     private Task? _loop;
     private DateTime _lastGoto = DateTime.MinValue;
     private DateTime _lastSnapshot = DateTime.MinValue;
     private DateTime _lastJumpTime = DateTime.MinValue;
+    private DateTime _lastWalkCommandTime = DateTime.MinValue;
+    private int _lastWalkTargetX;
+    private int _lastWalkTargetY;
+    private bool _hasWalkTarget;
     private DateTime _lastJoinTime = DateTime.MinValue;
     private string? _lastJoinTarget;
     private int _gotoAttempts;
@@ -77,11 +94,17 @@ public class Follower
     private bool _packetStreamLogged;
     private string? _skillClass;
     private ClassUseMode _skillMode = ClassUseMode.Base;
+    private ButlerClassType _classType = ButlerClassType.None;
+    private string? _modeNoteShownFor;
     private bool _skillsActive;
     private bool _skillsPaused;  // engine started but casting paused (rotation position kept)
     private string? _lastBypassMap;
     private string? _lastPreApplyMap;
     private DateTime _lastCloneFileTime = DateTime.MinValue;
+    private DateTime _lastQuestSyncCheck = DateTime.MinValue;
+    private DateTime _lastQuestSyncFileTime = DateTime.MinValue;
+    private readonly HashSet<int> _syncedQuestIds = new();
+    private readonly Dictionary<int, int> _syncedQuestRewards = new();
     private string? _lastRescueMap;
     private int _rescueRounds;
     private string? _blockedMap;
@@ -92,6 +115,9 @@ public class Follower
     private bool _suspended;
     private bool _wasLoggedIn;
     private bool? _lastWithMaster;
+    private DateTime _noRoomNumberSince = DateTime.MinValue;  // loaded map whose name has no room number
+    private string? _noRoomNumberMap;                         // the map that timer is for
+    private DateTime _masterMissingSince = DateTime.MinValue; // was here, but the last lookups missed them
     private volatile bool _parked;
 
     private volatile bool _lockedZone;
@@ -125,6 +151,7 @@ public class Follower
         _bot = bot;
         _settings = settings;
         _log = log;
+        _buffs = new FriendlyBuffs(bot);
     }
 
     public void Start(string master, FollowSource source)
@@ -134,11 +161,19 @@ public class Follower
         Master = master;
         Source = source;
         _lastReportedOffGoto = null;
+        _lastQuestSyncCheck = DateTime.MinValue;
+        _lastQuestSyncFileTime = DateTime.MinValue;
+        _lastWalkCommandTime = DateTime.MinValue;
+        _lastWalkTargetX = 0;
+        _lastWalkTargetY = 0;
+        _hasWalkTarget = false;
         _directJoinTarget = null;
         _directJoinAttempts = 0;
         _suspended = false;
         _parked = false;
         _lastWithMaster = null;
+        _noRoomNumberSince = DateTime.MinValue;
+        _masterMissingSince = DateTime.MinValue;
         _lastPreApplyMap = null;
         _lastRescueMap = null;
         _rescueRounds = 0;
@@ -156,8 +191,9 @@ public class Follower
         try { _bot.Flash.FlashCall += OnFlashCall; } catch { }
         _packetStreamLogged = false;
         DebugLog.Log("Follower",
-            $"options in THIS client: passiveAttack={_settings.PassiveAttack()} leech={_settings.LeechMode()} " +
-            $"park={_settings.Park()} gotoDelay={_settings.GotoDelayMs()}ms alwaysGoto={_settings.AlwaysGoto()} rescue={_settings.RescueThreshold()} " +
+            $"options in THIS client: passiveAttack={_settings.PassiveAttack()} preBuff={_settings.PreBuff()} leech={_settings.LeechMode()} " +
+            $"park={_settings.Park()} gotoDelay={_settings.GotoDelayMs()}ms alwaysGoto={_settings.AlwaysGoto()} copyWalk={_settings.CopyWalk()} " +
+            $"questSync={_settings.QuestSync()} rescue={_settings.RescueThreshold()} " +
             $"instantWarnings={_settings.InstantWarnings()} questBypass={_settings.QuestBypasses()} questClone={_settings.QuestClone()}");
         _log($"Following {master} ({source}).", $"Following the master ({source}).");
 
@@ -168,6 +204,7 @@ public class Follower
     {
         if (_cts == null)
         {
+            ClearSyncedQuestRegistrations();
             Source = FollowSource.None;
             return;
         }
@@ -179,6 +216,7 @@ public class Follower
         _cts.Dispose();
         _cts = null;
         _loop = null;
+        ClearSyncedQuestRegistrations();
 
         StopSkills();
         StopAttacking(deaggroJump: true);
@@ -211,7 +249,15 @@ public class Follower
                 {
                     // Track logout (not mere death) so we can re-arm on relogin.
                     if (_bot.Player?.LoggedIn != true)
+                    {
                         _wasLoggedIn = false;
+                        // ScriptQuest clears its registered quests on logout; forget our
+                        // local ownership too so the master's unchanged list is re-applied.
+                        _syncedQuestIds.Clear();
+                        _syncedQuestRewards.Clear();
+                        _lastQuestSyncFileTime = DateTime.MinValue;
+                        _lastQuestSyncCheck = DateTime.MinValue;
+                    }
                     Wait(token, 1000);
                     continue;
                 }
@@ -236,6 +282,7 @@ public class Follower
                     if (!_suspended)
                     {
                         _suspended = true;
+                        ClearSyncedQuestRegistrations();
                         StopSkills();
                         StopAttacking(deaggroJump: true);
                         _log($"A script is running - following {master} is suspended until it stops.",
@@ -258,6 +305,8 @@ public class Follower
                 // Keep Skua's Auto Attack/Hunt off for the whole follow (best-effort mirror
                 // of Skua's "no Auto while a script runs"). Cheap bool read per tick.
                 StopUserAuto();
+                if (!_settings.QuestSync())
+                    ClearSyncedQuestRegistrations();
 
                 // Parking is an enforced no-combat state. Keep both Skua aggro modes off
                 // while waiting too, so another component cannot re-enable them after the
@@ -299,6 +348,7 @@ public class Follower
                     _badReads++;
                     if (_badReads >= 3)
                     {
+                        ClearSyncedQuestRegistrations();
                         ParkOnce(m == null
                             ? $"No ButlerV5 file for {master} at {SyncFile.PathFor(master)} - is their plugin installed?"
                             : $"{master} looks offline (loggedin={(m.LoggedIn ? 1 : 0)}, pid={m.Pid}, " +
@@ -329,11 +379,15 @@ public class Follower
 
                 if (!SameServer(m))
                 {
+                    ClearSyncedQuestRegistrations();
                     ParkOnce($"{master} is on a different server (theirs='{m.Server}' mine='{GameServer.CurrentName(_bot)}'). Parked.",
                         "The master is on a different server. Parked.");
                     Wait(token, 2000);
                     continue;
                 }
+
+                if (_settings.QuestSync())
+                    SyncRegisteredQuests(master);
 
                 // Circuit breaker: a map we repeatedly failed to enter (entry gate kept
                 // bouncing us to battleon) is blocked until the master moves elsewhere.
@@ -412,21 +466,45 @@ public class Follower
                     continue;
                 }
 
-                // "Am I in the master's room?" - compare our own room title with the
-                // master's map-room from their file. Both come from the same game UI
-                // source, so this is an exact match. PlayerExists is NOT used for this:
+                // "Am I in the master's room?" - compare our own map-room with the
+                // master's from their file. Both come from the game's area name, so
+                // this is an exact match. PlayerExists is NOT used for this:
                 // testing showed it flapping false while standing next to the master.
                 string myRoom = GetMyMapRoom();
-                if (string.IsNullOrEmpty(myRoom))
+                string myMapName = _bot.Map?.Name ?? "";
+                if (!string.IsNullOrEmpty(myRoom))
+                {
+                    _noRoomNumberSince = DateTime.MinValue;
+                }
+                else
                 {
                     // Own map still loading/transitioning - try again shortly.
-                    Wait(token, LoopDelayMs);
-                    continue;
+                    if (!IsMapSettled())
+                    {
+                        _noRoomNumberSince = DateTime.MinValue;
+                        Wait(token, LoopDelayMs);
+                        continue;
+                    }
+
+                    // Loaded, but the area name has no number: CoreBots reloads the house
+                    // as plain "house" when a script stops there. That never gets a number,
+                    // so waiting for one would strand us here - travel to the master.
+                    // Timed per map: a quick map change can pass without a loading tick.
+                    if (_noRoomNumberSince == DateTime.MinValue ||
+                        !string.Equals(myMapName, _noRoomNumberMap, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _noRoomNumberSince = DateTime.UtcNow;
+                        _noRoomNumberMap = myMapName;
+                    }
+                    if ((DateTime.UtcNow - _noRoomNumberSince).TotalMilliseconds < NoRoomNumberGraceMs)
+                    {
+                        Wait(token, LoopDelayMs);
+                        continue;
+                    }
                 }
 
                 // Re-apply quest access whenever we land on a new map (beats entry gates).
                 // "Unlock all" re-maxes; otherwise the per-map bypass runs.
-                string myMapName = _bot.Map?.Name ?? "";
                 if ((_settings.UnlockAllQuests() || _settings.QuestBypasses()) &&
                     !string.Equals(myMapName, _lastBypassMap, StringComparison.OrdinalIgnoreCase))
                 {
@@ -437,11 +515,22 @@ public class Follower
                         QuestBypass.ApplyForMap(_bot, myMapName);
                 }
 
-                bool sameRoom = string.Equals(myRoom, m.MapWithRoom, StringComparison.OrdinalIgnoreCase);
+                // Without both room numbers the names can't tell two rooms of one map apart
+                // (every such house is just "house"), so go by whether the master is here.
+                bool sameRoom;
+                if (myRoom.Length > 0 && m.Room.Length > 0)
+                {
+                    _masterMissingSince = DateTime.MinValue;
+                    sameRoom = string.Equals(myRoom, m.MapWithRoom, StringComparison.OrdinalIgnoreCase);
+                }
+                else
+                {
+                    sameRoom = string.Equals(myMapName, m.Map, StringComparison.OrdinalIgnoreCase) && IsMasterHere(master);
+                }
                 if (sameRoom != _lastWithMaster)
                 {
                     _lastWithMaster = sameRoom;
-                    DebugLog.Log("Follower", $"room check: mine={myRoom} master={m.MapWithRoom} -> sameRoom={sameRoom}");
+                    DebugLog.Log("Follower", $"room check: mine={(myRoom.Length > 0 ? myRoom : $"{myMapName} (no room number)")} master={m.MapWithRoom} -> sameRoom={sameRoom}");
                 }
 
                 if (sameRoom)
@@ -612,21 +701,25 @@ public class Follower
                     // keeps issuing it even when we believe we're already in place.
                     // Throttled by the same Goto delay as travel; leech mode is a separate
                     // branch above, so it is unaffected.
-                    if (_settings.AlwaysGoto() && !m.OffGoto && !_gotoOff)
-                        TryGoto(master);
-
                     // In the master's room: only the CELL matters. Pads are ignored on
                     // purpose - walking within a cell changes a player's pad, and
                     // chasing those changes made the follower stutter-jump on every
                     // move command. The master's pad is only used as the arrival pad.
                     string targetCell = m.Cell;
                     string targetPad = m.Pad;
+                    PlayerInfo? masterInfo = null;
                     if (_bot.Map!.TryGetPlayer(master, out PlayerInfo? info) &&
                         !string.IsNullOrEmpty(info?.Cell))
                     {
+                        masterInfo = info;
                         targetCell = info.Cell;
                         targetPad = string.IsNullOrEmpty(info.Pad) ? m.Pad : info.Pad;
                     }
+
+                    bool canCopyWalk = _settings.CopyWalk() && masterInfo is not null &&
+                        _bot.Player!.Cell.Equals(targetCell, StringComparison.OrdinalIgnoreCase);
+                    if (_settings.AlwaysGoto() && !canCopyWalk && !m.OffGoto && !_gotoOff)
+                        TryGoto(master);
 
                     if (!string.Equals(_bot.Player!.Cell, targetCell, StringComparison.OrdinalIgnoreCase) &&
                         (DateTime.UtcNow - _lastJumpTime).TotalMilliseconds >= JumpMinIntervalMs)
@@ -642,6 +735,13 @@ public class Follower
                         _lastJumpTime = DateTime.UtcNow;
                     }
 
+                    if (canCopyWalk)
+                        CopyMasterWalk(masterInfo!);
+                    else if (!_settings.CopyWalk())
+                    {
+                        _hasWalkTarget = false;
+                    }
+
                     HandleCombat(m);
                 }
 
@@ -652,6 +752,10 @@ public class Follower
         {
             _log($"Follow loop error: {ex.Message}",
                 "Follow loop error. See ButlerV5's debug log for details.");
+        }
+        finally
+        {
+            ClearSyncedQuestRegistrations();
         }
     }
 
@@ -905,18 +1009,26 @@ public class Follower
 
             _skillClass = null;
             _skillMode = ClassUseMode.Base;
+            _modeNoteShownFor = null;
 
             ButlerClassType type = AccountConfig.GetClassType(me);
+            _classType = type;
             string? classToEquip = null;
 
             if (type != ButlerClassType.None)
             {
-                classToEquip = AccountConfig.GetCboClassName(me, type);
-                if (string.IsNullOrEmpty(classToEquip))
+                if (Enum.TryParse(AccountConfig.GetCboClassMode(me, type), ignoreCase: true, out ClassUseMode mode))
+                    _skillMode = mode;
+
+                string? cboClass = AccountConfig.GetCboClassName(me, type);
+                if (string.IsNullOrEmpty(cboClass))
                     _log($"No CoreBots {type} class configured for {me} - keeping current class.",
                         $"No CoreBots {type} class configured for this account - keeping current class.");
-                else if (Enum.TryParse(AccountConfig.GetCboClassMode(me, type), ignoreCase: true, out ClassUseMode mode))
-                    _skillMode = mode;
+                else if (cboClass.Equals(AccountConfig.CboCurrentClass, StringComparison.OrdinalIgnoreCase))
+                    // "[Current]": keep what's worn (re-equipped after a relogin, as below).
+                    classToEquip = forceEquipCurrent ? _bot.Player?.CurrentClass?.Name : null;
+                else
+                    classToEquip = cboClass;
             }
             else if (forceEquipCurrent)
             {
@@ -994,6 +1106,32 @@ public class Follower
         DebugLog.Log("Follower", $"character ready: class={_bot.Player?.CurrentClass?.Name} map={_bot.Map?.Name} loaded={_bot.Map?.Loaded}");
     }
 
+    /// <summary>
+    /// The configured mode if <paramref name="skillClass"/> has it, else a mode it does have
+    /// (see <see cref="AccountConfig.ResolveSkillMode"/>). Says so once per class setup.
+    /// </summary>
+    private ClassUseMode ResolveSkillMode(string skillClass)
+    {
+        ClassUseMode mode = _skillMode;
+        try
+        {
+            List<AdvancedSkill>? sets = _settings.SkillSets?.Invoke()?.ToList();
+            mode = AccountConfig.ResolveSkillMode(skillClass, _skillMode, _classType, sets);
+        }
+        catch (Exception ex)
+        {
+            DebugLog.Log("Follower", $"skill mode lookup failed: {ex.Message}");
+        }
+
+        if (mode != _skillMode && _modeNoteShownFor != skillClass)
+        {
+            _modeNoteShownFor = skillClass;
+            _log($"{skillClass} has no {_skillMode} skill set - using {mode}.",
+                $"{skillClass} has no {_skillMode} skill set - using {mode}.");
+        }
+        return mode;
+    }
+
     private void StartSkills()
     {
         RefreshSkillState();
@@ -1007,8 +1145,9 @@ public class Follower
         try
         {
             string skillClass = _skillClass ?? _bot.Player?.CurrentClass?.Name ?? "generic";
-            DebugLog.Log("Follower", $"starting skill engine: {skillClass} ({_skillMode})");
-            _bot.Skills.StartAdvanced(skillClass, false, _skillMode);
+            ClassUseMode mode = ResolveSkillMode(skillClass);
+            DebugLog.Log("Follower", $"starting skill engine: {skillClass} ({mode})");
+            _bot.Skills.StartAdvanced(skillClass, false, mode);
             RefreshSkillState();
             DebugLog.Log("Follower", $"skill engine start state: TimerRunning={_skillsActive} IsPaused={_skillsPaused}");
             if (!_skillsActive)
@@ -1225,6 +1364,11 @@ public class Follower
                 else if (_skillsPaused)
                     ResumeSkills();
                 _bot.Combat.Attack("*");
+
+                // HasTarget only counts living monsters, so false = the cell is clear.
+                // StopAttacking is a counter-attack pause, not an empty cell.
+                if (_settings.PreBuff() && !_bot.Player.HasTarget && !_bot.Combat.StopAttacking)
+                    _buffs.CastNext();
             }
             else
             {
@@ -1234,6 +1378,15 @@ public class Follower
                 if (_skillsActive && !_skillsPaused)
                     PauseSkills();
                 StopAttacking(deaggroJump: true);
+
+                // Buffing someone who is fighting puts us on their monsters' target list,
+                // so an idle butler only buffs while the whole cell is out of combat.
+                if (_settings.PreBuff())
+                {
+                    string cell = _bot.Player!.Cell;
+                    if (_bot.Map!.Players?.Any(p => p.Cell == cell && p.State == 2) == false)
+                        _buffs.CastNext();
+                }
             }
         }
         catch
@@ -1267,6 +1420,149 @@ public class Follower
         }
         catch
         {
+        }
+    }
+
+    /// <summary>
+    /// Mirrors the master's active and registered quests. Quests already registered
+    /// locally by another feature are left alone; only registrations added here are removed.
+    /// </summary>
+    private void SyncRegisteredQuests(string master)
+    {
+        DateTime now = DateTime.UtcNow;
+        if ((now - _lastQuestSyncCheck).TotalSeconds < 1)
+            return;
+        _lastQuestSyncCheck = now;
+
+        DateTime fileTime = QuestSync.GetFileTime(master);
+        if (fileTime == DateTime.MinValue || fileTime <= _lastQuestSyncFileTime)
+            return;
+
+        QuestSync.QuestSyncEntry[]? requestedEntries = QuestSync.Read(master);
+        if (requestedEntries is null)
+            return;
+
+        Dictionary<int, int> requested = requestedEntries.ToDictionary(entry => entry.QuestId, entry => entry.RewardId);
+        int[] removed = _syncedQuestIds
+            .Where(id => !requested.TryGetValue(id, out int rewardId) ||
+                (_syncedQuestRewards.TryGetValue(id, out int previousReward) && previousReward != rewardId))
+            .ToArray();
+        if (removed.Length > 0)
+        {
+            _bot.Quests.UnregisterQuests(removed);
+            _syncedQuestIds.ExceptWith(removed);
+            foreach (int questId in removed)
+                _syncedQuestRewards.Remove(questId);
+        }
+
+        HashSet<int> alreadyRegistered = new(_bot.Quests.Registered);
+        (int questId, int rewardId)[] added = requested
+            .Where(pair => !alreadyRegistered.Contains(pair.Key))
+            .Select(pair => (pair.Key, pair.Value))
+            .ToArray();
+        if (added.Length > 0)
+        {
+            _bot.Quests.RegisterQuests(added);
+            foreach ((int questId, int rewardId) in added)
+            {
+                _syncedQuestIds.Add(questId);
+                _syncedQuestRewards[questId] = rewardId;
+            }
+        }
+
+        _lastQuestSyncFileTime = fileTime;
+        DebugLog.Log("QuestSync",
+            $"{master}: added/updated {added.Length}, removed {removed.Length}, tracking {requested.Count} active/registered quest(s)");
+    }
+
+    /// <summary>Unregisters only the quest IDs this follower added for its current master.</summary>
+    private void ClearSyncedQuestRegistrations()
+    {
+        if (_syncedQuestIds.Count == 0)
+        {
+            _syncedQuestRewards.Clear();
+            _lastQuestSyncFileTime = DateTime.MinValue;
+            _lastQuestSyncCheck = DateTime.MinValue;
+            return;
+        }
+
+        try
+        {
+            int[] questIds = _syncedQuestIds.ToArray();
+            _bot.Quests.UnregisterQuests(questIds);
+            DebugLog.Log("QuestSync", $"removed {_syncedQuestIds.Count} mirrored quest registration(s)");
+        }
+        catch (Exception ex)
+        {
+            DebugLog.Log("QuestSync", $"could not remove mirrored quests: {ex.Message}");
+        }
+        finally
+        {
+            _syncedQuestIds.Clear();
+            _syncedQuestRewards.Clear();
+            _lastQuestSyncFileTime = DateTime.MinValue;
+            _lastQuestSyncCheck = DateTime.MinValue;
+        }
+    }
+
+    /// <summary>
+    /// Mirrors the master's live in-room position without waiting for the walk to finish.
+    /// Room and cell transitions remain controlled by the existing goto/jump/rescue logic.
+    /// </summary>
+    private void CopyMasterWalk(PlayerInfo master)
+    {
+        IScriptPlayer? player = _bot.Player;
+        if (player is null)
+            return;
+
+        int targetX = (int)Math.Round(master.X);
+        int targetY = (int)Math.Round(master.Y);
+
+        // The game resets tx/ty to 0,0 on every cell change: the master is standing at
+        // the pad and hasn't walked yet. It is not a position - walking there drags the
+        // butler to the top-left corner and out through any exit on the way.
+        if (targetX == 0 && targetY == 0)
+        {
+            _hasWalkTarget = false;
+            return;
+        }
+
+        double deltaX = targetX - player.X;
+        double deltaY = targetY - player.Y;
+
+        // Avoid issuing tiny correction walks when both characters are already together.
+        if (deltaX * deltaX + deltaY * deltaY <= 100)
+        {
+            _hasWalkTarget = false;
+            return;
+        }
+
+        DateTime now = DateTime.UtcNow;
+        bool targetChanged = !_hasWalkTarget ||
+            Math.Abs(targetX - _lastWalkTargetX) >= 4 ||
+            Math.Abs(targetY - _lastWalkTargetY) >= 4;
+        double elapsedMs = (now - _lastWalkCommandTime).TotalMilliseconds;
+        if (!targetChanged && elapsedMs < 1500)
+            return;
+
+        // Reuse Goto delay as the movement command throttle, with a safe 250ms floor.
+        int throttleMs = Math.Clamp(_settings.GotoDelayMs(), LoopDelayMs, 2000);
+        if (elapsedMs < throttleMs)
+            return;
+
+        try
+        {
+            int speed = player.WalkSpeed > 0 ? Math.Clamp(player.WalkSpeed, 1, 20) : 8;
+            _bot.Flash.Call("walkTo", targetX, targetY, speed);
+
+            _lastWalkTargetX = targetX;
+            _lastWalkTargetY = targetY;
+            _lastWalkCommandTime = now;
+            _hasWalkTarget = true;
+        }
+        catch (Exception ex)
+        {
+            DebugLog.Log("Follower", $"copy walk failed: {ex.Message}");
         }
     }
 
@@ -1334,6 +1630,14 @@ public class Follower
                     if (currentRoom.StartsWith("house-", StringComparison.OrdinalIgnoreCase) &&
                         !currentRoom.Equals(roomBefore, StringComparison.OrdinalIgnoreCase))
                     {
+                        // No recorded instance to compare with; the follow loop checks
+                        // whether the master is here.
+                        if (m.Room.Length == 0)
+                        {
+                            DebugLog.Log("Follower", $"house join reached {currentRoom} (master's room number unknown)");
+                            return true;
+                        }
+
                         // We entered the master's own house but not their recorded
                         // instance. They may be visiting another player's house.
                         _blockedRoom = m.MapWithRoom;
@@ -1345,11 +1649,12 @@ public class Follower
             }
             else
             {
-                if (string.Equals(_bot.Map?.Name, m.Map, StringComparison.OrdinalIgnoreCase))
+                if (m.Room.Length == 0 || string.Equals(_bot.Map?.Name, m.Map, StringComparison.OrdinalIgnoreCase))
                 {
                     // ScriptMap.Join's internal loop only runs when the map name
                     // changes, even with ignoreCheck=true. Send the transfer for a
-                    // different room instance on the same map directly.
+                    // different room instance on the same map directly. The same without
+                    // a room number: with Private Rooms on, Join would add our own.
                     _bot.Map!.JoinPacket(m.MapWithRoom, m.Cell, m.Pad);
                 }
                 else
@@ -1557,32 +1862,54 @@ public class Follower
 
     /// <summary>
     /// Our own "map-room" in the same format the broadcaster writes (name lowercased,
-    /// room parsed from the game UI's room title). Empty while the map is loading.
+    /// room parsed from the game's area name). Empty while the map is loading, or when
+    /// the area name has no room number.
     /// </summary>
     private string GetMyMapRoom()
     {
         try
         {
-            if (_bot.Map?.Loaded != true)
+            if (!IsMapSettled())
                 return "";
 
-            string name = _bot.Map.Name?.ToLowerInvariant() ?? "";
-            if (string.IsNullOrEmpty(name) || name == "-1")
-                return "";
-
-            string fullName = _bot.Map.FullName ?? "";
-            int dash = fullName.LastIndexOf('-');
-            if (dash > 0 && dash < fullName.Length - 1)
-            {
-                string room = fullName[(dash + 1)..];
-                if (room.All(char.IsDigit))
-                    return $"{name}-{room}";
-            }
-            return "";
+            string room = RoomName.NumberOf(_bot.Flash.GetGameObject("world.strAreaName"));
+            return room.Length > 0 ? $"{_bot.Map!.Name.ToLowerInvariant()}-{room}" : "";
         }
         catch
         {
             return "";
+        }
+    }
+
+    /// <summary>
+    /// Whether the master is in our room, for when room numbers can't tell. The player list
+    /// can miss them for a moment, so once together they count as gone only after a while.
+    /// </summary>
+    private bool IsMasterHere(string master)
+    {
+        if (_bot.Map!.TryGetPlayer(master, out _))
+        {
+            _masterMissingSince = DateTime.MinValue;
+            return true;
+        }
+
+        if (_lastWithMaster != true)
+            return false;
+        if (_masterMissingSince == DateTime.MinValue)
+            _masterMissingSince = DateTime.UtcNow;
+        return (DateTime.UtcNow - _masterMissingSince).TotalMilliseconds < MasterMissingGraceMs;
+    }
+
+    /// <summary>The map is loaded and has a real name, not a mid-transition one.</summary>
+    private bool IsMapSettled()
+    {
+        try
+        {
+            return _bot.Map?.Loaded == true && !string.IsNullOrEmpty(_bot.Map.Name) && _bot.Map.Name != "-1";
+        }
+        catch
+        {
+            return false;
         }
     }
 

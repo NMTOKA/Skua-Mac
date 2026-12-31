@@ -44,6 +44,13 @@ MANAGER_OUT="$STAGE/manager"
   -o "$MANAGER_OUT" -v q -nologo
 rsync -a --ignore-existing "$MANAGER_OUT"/ "$MACOS"/
 
+echo "==> Adding the ButlerV5 plugin"
+# The client copies plugins/*.dll into the user's plugin folder at startup; the plugin shares the app's libraries.
+BUTLER_OUT="$STAGE/butler"
+"$DOTNET" build "$ROOT/Skua.Plugin.ButlerV5/Skua.Plugin.ButlerV5.csproj" -c Release -o "$BUTLER_OUT" -v q -nologo
+mkdir -p "$MACOS/plugins"
+cp "$BUTLER_OUT/ButlerV5.dll" "$MACOS/plugins/"
+
 echo "==> Bundling the Flash host"
 HOST_SRC="$ROOT/Skua.FlashHost"
 HOST_DST="$MACOS/FlashHost"
